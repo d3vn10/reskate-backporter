@@ -1,0 +1,1731 @@
+#![allow(unsafe_code, reason = "Loads the Oodle DLL supplied by the user from their own game installation.")]
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    env,
+    error::Error,
+    fmt::Write as FmtWrite,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use frostbite_formats::{
+    bundle::Kind,
+    ebx::{self, Document, Pointer, Value},
+    fbmod::{self, Body, Entry, Fbmod, Stored},
+    folder::{Folder, Source},
+    guid_text, hex, meshset, texture,
+    listing::Listed,
+    names::GuidNames,
+    MESHSET, TEXTURE,
+};
+use primase_foundations::compress::oodle::{Oodle, Version};
+use serde::Serialize;
+use primase_reskate::write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE};
+
+const DEFAULT_ITEM: &str = "items/cust_tops/own_topshirt_dickies_croptightbaseball_00002";
+const MAX_UNREAD_IN_REPORT: usize = 25;
+const MAX_LOCATIONS_PER_ASSET: usize = 4;
+const MAX_LODS_TO_PRINT: usize = 8;
+const MAX_MATERIAL_NAMES: usize = 16;
+
+#[derive(Clone)]
+struct LocatedAsset {
+    entry: Listed,
+}
+
+struct FoundAsset {
+    entry: Listed,
+    decoded: Vec<u8>,
+    document: Document,
+}
+
+struct GlobalAssetIndex {
+    guid_names: GuidNames,
+    by_name: HashMap<String, Vec<LocatedAsset>>,
+    by_basename: HashMap<String, Vec<LocatedAsset>>,
+    by_resource_id: HashMap<u64, Vec<LocatedAsset>>,
+    // Chunk names in bundle manifests are the raw 16 GUID bytes rendered as lowercase hex.
+    by_chunk_guid: HashMap<String, Vec<LocatedAsset>>,
+    indexed_documents: usize,
+    unreadable_documents: usize,
+}
+
+#[derive(Clone)]
+struct AssetPath {
+    asset_type_id: Option<String>,
+    asset_name: String,
+}
+
+fn blank_mod(title: &str, author: &str, game_version: u32) -> Fbmod {
+    let embedded = ["Icon", "Screenshot0", "Screenshot1", "Screenshot2", "Screenshot3"]
+        .into_iter()
+        .map(|name| Entry {
+            name: name.to_owned(),
+            stored: None,
+            bundles: Vec::new(),
+            body: Body::Embedded,
+        })
+        .collect();
+
+    Fbmod {
+        version: fbmod::VERSION,
+        profile: PROFILE.to_owned(),
+        game_version,
+        title: title.to_owned(),
+        author: author.to_owned(),
+        category: String::new(),
+        mod_version: "1.0".to_owned(),
+        description: String::new(),
+        link: String::new(),
+        entries: embedded,
+        payloads: Vec::new(),
+    }
+}
+
+fn write_fbmod(path: &Path, m: &Fbmod) -> Result<(), Box<dyn Error>> {
+    let bytes = fbmod::write(m)?;
+    let read_back = fbmod::read(&bytes)?;
+    if read_back.entries.len() != m.entries.len() || read_back.payloads.len() != m.payloads.len() {
+        return Err(format!("FBMOD read-back validation failed for {}", path.display()).into());
+    }
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
+fn index_entry(
+    entry: Listed,
+    by_name: &mut HashMap<String, Vec<LocatedAsset>>,
+    by_basename: &mut HashMap<String, Vec<LocatedAsset>>,
+    by_resource_id: &mut HashMap<u64, Vec<LocatedAsset>>,
+    by_chunk_guid: &mut HashMap<String, Vec<LocatedAsset>>,
+) {
+    match entry.kind {
+        Kind::Ebx => {
+            let name_key = entry.name.to_ascii_lowercase();
+            let basename_key = entry
+                .name
+                .rsplit('/')
+                .next()
+                .unwrap_or(entry.name.as_str())
+                .to_ascii_lowercase();
+            by_name.entry(name_key).or_default().push(LocatedAsset { entry: entry.clone() });
+            by_basename.entry(basename_key).or_default().push(LocatedAsset { entry });
+        }
+        Kind::Res => {
+            if let Some(resource_id) = entry.resource_id {
+                by_resource_id.entry(resource_id).or_default().push(LocatedAsset { entry });
+            }
+        }
+        Kind::Chunk => {
+            by_chunk_guid
+                .entry(entry.name.to_ascii_lowercase())
+                .or_default()
+                .push(LocatedAsset { entry });
+        }
+    }
+}
+
+/// Builds a global EBX GUID/name index plus manifest-only indexes for RES IDs and chunk GUIDs.
+/// The latter indexes do not decode resource or chunk payloads.
+fn build_global_index(
+    source: &Source<'_>,
+    folder: &Folder,
+    unread: &mut Vec<String>,
+) -> Result<GlobalAssetIndex, Box<dyn Error>> {
+    let mut guid_names = GuidNames::new();
+    let mut done = BTreeSet::new();
+    let mut by_name = HashMap::new();
+    let mut by_basename = HashMap::new();
+    let mut by_resource_id = HashMap::new();
+    let mut by_chunk_guid = HashMap::new();
+    let mut indexed_documents = 0usize;
+    let mut unreadable_documents = 0usize;
+
+    for (toc_index, toc) in folder.tocs.iter().enumerate() {
+        println!("Indexing asset manifests: TOC {}/{} - {toc}", toc_index + 1, folder.tocs.len());
+
+        let listing = match source.listing(toc) {
+            Ok(listing) => listing,
+            Err(error) => {
+                unread.push(format!("{toc}: could not list TOC: {error}"));
+                continue;
+            }
+        };
+
+        for (bundle, reason) in &listing.unread {
+            unread.push(format!("{toc} :: {bundle}: {reason}"));
+        }
+
+        for bundle in &listing.bundles {
+            let added = guid_names.add_bundle(source, bundle, &mut done);
+            indexed_documents = indexed_documents.saturating_add(added.documents);
+            unreadable_documents = unreadable_documents.saturating_add(added.unreadable);
+
+            for entry in bundle.entries() {
+                index_entry(
+                    entry,
+                    &mut by_name,
+                    &mut by_basename,
+                    &mut by_resource_id,
+                    &mut by_chunk_guid,
+                );
+            }
+        }
+    }
+
+    Ok(GlobalAssetIndex {
+        guid_names,
+        by_name,
+        by_basename,
+        by_resource_id,
+        by_chunk_guid,
+        indexed_documents,
+        unreadable_documents,
+    })
+}
+
+fn load_target_candidates(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    target: &str,
+) -> Result<Vec<FoundAsset>, Box<dyn Error>> {
+    let Some(locations) = index.by_name.get(&target.to_ascii_lowercase()) else {
+        return Ok(Vec::new());
+    };
+
+    let mut found = Vec::new();
+    for location in locations {
+        let size = usize::try_from(location.entry.size)?;
+        let decoded = source.payload(location.entry.file, size)?;
+        let document = ebx::read(&decoded)?;
+        found.push(FoundAsset {
+            entry: location.entry.clone(),
+            decoded,
+            document,
+        });
+    }
+    Ok(found)
+}
+
+fn value_string(value: &Value) -> Option<String> {
+    match value {
+        Value::Str(bytes) => Some(String::from_utf8_lossy(bytes).trim_end_matches('\0').to_owned()),
+        _ => None,
+    }
+}
+
+fn value_number(value: &Value) -> Option<String> {
+    match value {
+        Value::Int(number) => Some(number.to_string()),
+        Value::UInt(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn extract_asset_paths(document: &Document) -> Vec<AssetPath> {
+    let mut paths = Vec::new();
+    for (instance_index, instance) in document.instances.iter().enumerate() {
+        if document.type_name(instance_index) != Some("DelMarCustomizationItemData") {
+            continue;
+        }
+        let Some(object) = instance.object.as_ref() else { continue };
+        let Some(Value::Array(items, _)) = object.field("AssetPaths") else { continue };
+        for item in items {
+            let Value::Object(item_object) = item else { continue };
+            let Some(asset_name) = item_object.field("AssetName").and_then(value_string) else { continue };
+            paths.push(AssetPath {
+                asset_type_id: item_object.field("AssetTypeId").and_then(value_number),
+                asset_name,
+            });
+        }
+    }
+    paths
+}
+
+fn collect_external_pointer_uses(value: &Value, uses: &mut BTreeMap<usize, usize>) {
+    match value {
+        Value::Pointer(Pointer::External(index)) => {
+            let count = uses.entry(*index).or_default();
+            *count = count.saturating_add(1);
+        }
+        Value::Object(object) => {
+            for field in &object.fields {
+                collect_external_pointer_uses(&field.value, uses);
+            }
+        }
+        Value::Array(items, _) => {
+            for item in items {
+                collect_external_pointer_uses(item, uses);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn external_pointer_uses(document: &Document) -> BTreeMap<usize, usize> {
+    let mut uses = BTreeMap::new();
+    for instance in &document.instances {
+        if let Some(object) = &instance.object {
+            for field in &object.fields {
+                collect_external_pointer_uses(&field.value, &mut uses);
+            }
+        }
+    }
+    uses
+}
+
+fn collect_resource_ids_in_value(value: &Value, ids: &mut BTreeSet<u64>) {
+    match value {
+        Value::Resource(id) if *id != 0 => {
+            ids.insert(*id);
+        }
+        Value::Object(object) => {
+            for field in &object.fields {
+                collect_resource_ids_in_value(&field.value, ids);
+            }
+        }
+        Value::Array(items, _) => {
+            for item in items {
+                collect_resource_ids_in_value(item, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Adds resource IDs decoded as values and reads the raw 64-bit IDs at every EFIX resource-reference slot.
+fn collect_resource_ids(document: &Document) -> BTreeSet<u64> {
+    let mut ids = BTreeSet::new();
+    for instance in &document.instances {
+        if let Some(object) = &instance.object {
+            for field in &object.fields {
+                collect_resource_ids_in_value(&field.value, &mut ids);
+            }
+        }
+    }
+    for offset in &document.resource_ref_offsets {
+        let Ok(start) = usize::try_from(*offset) else { continue };
+        let Some(end) = start.checked_add(8) else { continue };
+        let Some(bytes) = document.payload.get(start..end) else { continue };
+        let Ok(raw) = <[u8; 8]>::try_from(bytes) else { continue };
+        let id = u64::from_le_bytes(raw);
+        if id != 0 {
+            ids.insert(id);
+        }
+    }
+    ids
+}
+
+fn imported_instance_type_name<'a>(document: &'a Document, class_guid: &[u8; 16]) -> &'a str {
+    document
+        .instances
+        .iter()
+        .enumerate()
+        .find(|(_, instance)| instance.exported && instance.guid == *class_guid)
+        .and_then(|(i, _)| document.type_name(i))
+        .unwrap_or("<instance GUID not found>")
+}
+
+fn cached_document_by_guid(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    guid: &[u8; 16],
+    cache: &mut HashMap<[u8; 16], (LocatedAsset, Document)>,
+) -> Result<Option<(LocatedAsset, Document)>, Box<dyn Error>> {
+    if let Some((location, document)) = cache.get(guid) {
+        return Ok(Some((location.clone(), document.clone())));
+    }
+
+    let Some(name) = index.guid_names.get(guid) else {
+        return Ok(None);
+    };
+    let Some(locations) = index.by_name.get(&name.to_ascii_lowercase()) else {
+        return Ok(None);
+    };
+
+    for location in locations {
+        let size = usize::try_from(location.entry.size)?;
+        let bytes = match source.payload(location.entry.file, size) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        let document = match ebx::read(&bytes) {
+            Ok(document) if document.file_guid == *guid => document,
+            _ => continue,
+        };
+        let result = (location.clone(), document.clone());
+        cache.insert(*guid, result.clone());
+        return Ok(Some(result));
+    }
+    Ok(None)
+}
+
+fn is_zero_guid(guid: &[u8; 16]) -> bool {
+    guid.iter().all(|byte| *byte == 0)
+}
+
+fn write_chunk_reference(
+    out: &mut String,
+    index: &GlobalAssetIndex,
+    guid: &[u8; 16],
+    indent: &str,
+) {
+    if is_zero_guid(guid) {
+        let _ = writeln!(out, "{indent}Chunk: <zero GUID; no external chunk>");
+        return;
+    }
+    let key = hex(guid).to_ascii_lowercase();
+    let _ = writeln!(out, "{indent}Chunk GUID: {}", guid_text(guid));
+    match index.by_chunk_guid.get(&key) {
+        Some(locations) => {
+            let _ = writeln!(out, "{indent}Chunk bundle entries: {}", locations.len());
+            for location in locations.iter().take(MAX_LOCATIONS_PER_ASSET) {
+                let _ = writeln!(
+                    out,
+                    "{indent}  {} :: {} ({} logical bytes)",
+                    location.entry.toc,
+                    location.entry.bundle,
+                    location.entry.size
+                );
+            }
+            if locations.len() > MAX_LOCATIONS_PER_ASSET {
+                let _ = writeln!(out, "{indent}  ... {} more locations", locations.len() - MAX_LOCATIONS_PER_ASSET);
+            }
+        }
+        None => {
+            let _ = writeln!(out, "{indent}Chunk bundle entry: <not found in this Data folder>");
+        }
+    }
+}
+
+fn write_resource_reference(
+    out: &mut String,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    resource_id: u64,
+    indent: &str,
+) {
+    let Some(locations) = index.by_resource_id.get(&resource_id) else {
+        let _ = writeln!(out, "{indent}RES {resource_id:#018x}: <not found in any bundle manifest>");
+        return;
+    };
+
+    let _ = writeln!(out, "{indent}RES {resource_id:#018x}: {} bundle location(s)", locations.len());
+    for location in locations.iter().take(MAX_LOCATIONS_PER_ASSET) {
+        let entry = &location.entry;
+        match source.resource(&entry.toc, &entry.bundle, resource_id) {
+            Ok(resource) => {
+                let _ = writeln!(
+                    out,
+                    "{indent}  {} type={:#010x} size={} name={}",
+                    entry.bundle,
+                    resource.rtype,
+                    resource.bytes.len(),
+                    resource.name
+                );
+                if resource.rtype == TEXTURE {
+                    match texture::read(&resource.bytes) {
+                        Ok(header) => {
+                            let _ = writeln!(
+                                out,
+                                "{indent}    Texture: {}x{} format={} mips={} first_mip={} flags={:#06x} chunk_size={}",
+                                header.width,
+                                header.height,
+                                header.format,
+                                header.mip_count,
+                                header.first_mip,
+                                header.flags,
+                                header.chunk_size
+                            );
+                            write_chunk_reference(out, index, &header.chunk, &format!("{indent}    "));
+                        }
+                        Err(error) => {
+                            let _ = writeln!(out, "{indent}    Texture header parse failed: {error}");
+                        }
+                    }
+                } else if resource.rtype == MESHSET {
+                    match meshset::read_resource(&resource.bytes, &resource.meta) {
+                        Ok(mesh) => {
+                            let mesh_type = mesh
+                                .header
+                                .get(meshset::HEADER_TYPE)
+                                .and_then(|value| meshset::MeshType::from_u8(*value));
+                            let _ = writeln!(
+                                out,
+                                "{indent}    MeshSet: name={} kind={:?} LODs={} tail={} bytes",
+                                mesh.name,
+                                mesh_type,
+                                mesh.lods.len(),
+                                mesh.tail.len()
+                            );
+                            for (lod_index, lod) in mesh.lods.iter().enumerate().take(MAX_LODS_TO_PRINT) {
+                                let _ = writeln!(
+                                    out,
+                                    "{indent}    LOD [{lod_index}] name={} sections={} vertices={} index_bytes={} vertex_bytes={}",
+                                    lod.name,
+                                    lod.sections.len(),
+                                    lod.sections.iter().map(|section| u64::from(section.vertices)).sum::<u64>(),
+                                    lod.index_bytes,
+                                    lod.vertex_bytes
+                                );
+                                write_chunk_reference(out, index, &lod.chunk, &format!("{indent}      "));
+                            }
+                            if mesh.lods.len() > MAX_LODS_TO_PRINT {
+                                let _ = writeln!(out, "{indent}    ... {} additional LODs", mesh.lods.len() - MAX_LODS_TO_PRINT);
+                            }
+                            let material_names: BTreeSet<&str> = mesh
+                                .lods
+                                .iter()
+                                .flat_map(|lod| lod.sections.iter().map(|section| section.name.as_str()))
+                                .filter(|name| !name.is_empty())
+                                .collect();
+                            if !material_names.is_empty() {
+                                let shown = material_names.iter().take(MAX_MATERIAL_NAMES).copied().collect::<Vec<_>>();
+                                let _ = writeln!(out, "{indent}    Materials: {}", shown.join(", "));
+                                if material_names.len() > MAX_MATERIAL_NAMES {
+                                    let _ = writeln!(out, "{indent}      ... {} more distinct material names", material_names.len() - MAX_MATERIAL_NAMES);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            let _ = writeln!(out, "{indent}    MeshSet parse failed: {error}");
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(out, "{indent}  Could not read resource in {}: {error}", entry.bundle);
+            }
+        }
+    }
+    if locations.len() > MAX_LOCATIONS_PER_ASSET {
+        let _ = writeln!(out, "{indent}  ... {} more resource locations", locations.len() - MAX_LOCATIONS_PER_ASSET);
+    }
+}
+
+fn write_resource_summary(
+    out: &mut String,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    document: &Document,
+    indent: &str,
+) {
+    let ids = collect_resource_ids(document);
+    let _ = writeln!(
+        out,
+        "{indent}Resource references: {} EFIX slots, {} distinct nonzero IDs",
+        document.resource_ref_offsets.len(),
+        ids.len()
+    );
+    for id in ids {
+        write_resource_reference(out, source, index, id, &format!("{indent}  "));
+    }
+}
+
+fn write_document_tree(
+    out: &mut String,
+    label: &str,
+    location: &LocatedAsset,
+    document: &Document,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    cache: &mut HashMap<[u8; 16], (LocatedAsset, Document)>,
+) -> Result<(), Box<dyn Error>> {
+    let uses = external_pointer_uses(document);
+    let pointer_uses = uses.values().sum::<usize>();
+    let _ = writeln!(out, "\n{label}");
+    let _ = writeln!(out, "  EBX: {}", location.entry.name);
+    let _ = writeln!(out, "  Location: {} :: {}", location.entry.toc, location.entry.bundle);
+    let _ = writeln!(out, "  Root type: {}", document.root_type);
+    let _ = writeln!(out, "  File GUID: {}", guid_text(&document.file_guid));
+    let _ = writeln!(
+        out,
+        "  Direct imports: {} ({} decoded external-pointer uses)",
+        document.imports.len(),
+        pointer_uses
+    );
+    write_resource_summary(out, source, index, document, "  ");
+
+    for (import_index, import) in document.imports.iter().enumerate() {
+        let pointer_count = uses.get(&import_index).copied().unwrap_or(0);
+        let path = index.guid_names.get(&import.file_guid).unwrap_or("<unresolved file GUID>");
+        match cached_document_by_guid(source, index, &import.file_guid, cache)? {
+            Some((child_location, child_document)) => {
+                let instance_type = imported_instance_type_name(&child_document, &import.class_guid);
+                let _ = writeln!(
+                    out,
+                    "  Import [{import_index:02}] {path} :: instance={instance_type} (root={}, file={}, pointer uses={pointer_count})",
+                    child_document.root_type,
+                    guid_text(&child_document.file_guid)
+                );
+                let child_resource_ids = collect_resource_ids(&child_document);
+                if !child_resource_ids.is_empty() || !child_document.resource_ref_offsets.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "    Imported EBX root={} resources={}",
+                        child_document.root_type,
+                        child_resource_ids.len()
+                    );
+                    write_resource_summary(out, source, index, &child_document, "    ");
+                }
+                let _ = child_location;
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  Import [{import_index:02}] {path} (file={}, instance={}, pointer uses={pointer_count}; document could not be resolved)",
+                    guid_text(&import.file_guid),
+                    guid_text(&import.class_guid)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compact_value(value: &Value) -> String {
+    match value {
+        Value::Bool(value) => value.to_string(),
+        Value::Int(value) => value.to_string(),
+        Value::UInt(value) => value.to_string(),
+        Value::Float(value) => format!("{value:.8}"),
+        Value::Str(bytes) => format!("{:?}", String::from_utf8_lossy(bytes).trim_end_matches('\0')),
+        Value::Guid(guid) => guid_text(guid),
+        Value::Resource(id) => format!("resource {id:#018x}"),
+        Value::Pointer(pointer) => format!("{pointer:?}"),
+        Value::Array(items, _) => format!("<array: {} items>", items.len()),
+        Value::Object(_) => "<object>".to_owned(),
+        Value::Sha1(bytes) => hex(bytes),
+        Value::TypeRef(reference) => format!("type-ref {:#x}", reference.encoded),
+        Value::Boxed(reference) => format!("boxed type={} offset={}", reference.encoded_type, reference.data_offset),
+        Value::Nothing => "<nothing>".to_owned(),
+    }
+}
+
+fn write_target_fields(out: &mut String, document: &Document) {
+    let _ = writeln!(out, "\nTarget item fields:");
+    for (instance_index, instance) in document.instances.iter().enumerate() {
+        let Some(object) = instance.object.as_ref() else { continue };
+        let Some(type_name) = document.type_name(instance_index) else { continue };
+        if type_name != "DelMarBaseItemAsset" && type_name != "DelMarCustomizationItemData" {
+            continue;
+        }
+        let _ = writeln!(out, "  Instance [{instance_index}] {type_name} GUID={}", guid_text(&instance.guid));
+        for field in ["Name", "Key", "HashedAssetKey", "BaseColor", "Size"] {
+            if let Some(value) = object.field(field) {
+                let _ = writeln!(out, "    {field}: {}", compact_value(value));
+            }
+        }
+        if let Some(Value::Array(items, _)) = object.field("AssetPaths") {
+            for (path_index, item) in items.iter().enumerate() {
+                let Value::Object(item_object) = item else { continue };
+                let asset_name = item_object.field("AssetName").and_then(value_string).unwrap_or_else(|| "<unknown>".to_owned());
+                let type_id = item_object.field("AssetTypeId").and_then(value_number).unwrap_or_else(|| "?".to_owned());
+                let _ = writeln!(out, "    AssetPath [{path_index}] type={type_id} name={asset_name}");
+            }
+        }
+    }
+}
+
+fn write_asset_path_trees(
+    out: &mut String,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    paths: &[AssetPath],
+    cache: &mut HashMap<[u8; 16], (LocatedAsset, Document)>,
+) -> Result<(), Box<dyn Error>> {
+    for (path_index, path) in paths.iter().enumerate() {
+        let basename = path
+            .asset_name
+            .rsplit('/')
+            .next()
+            .unwrap_or(path.asset_name.as_str())
+            .to_ascii_lowercase();
+        let _ = writeln!(
+            out,
+            "\nAssetPath [{path_index}] type={} name={}",
+            path.asset_type_id.as_deref().unwrap_or("?"),
+            path.asset_name
+        );
+        let Some(locations) = index.by_basename.get(&basename) else {
+            let _ = writeln!(out, "  No EBX with this basename exists in the indexed Data folder.");
+            continue;
+        };
+
+        let mut decoded = 0usize;
+        for location in locations.iter().take(MAX_LOCATIONS_PER_ASSET) {
+            let size = usize::try_from(location.entry.size)?;
+            let bytes = match source.payload(location.entry.file, size) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let _ = writeln!(out, "  Could not read {}: {error}", location.entry.name);
+                    continue;
+                }
+            };
+            let document = match ebx::read(&bytes) {
+                Ok(document) => document,
+                Err(error) => {
+                    let _ = writeln!(out, "  Could not parse {}: {error}", location.entry.name);
+                    continue;
+                }
+            };
+            decoded += 1;
+            cache.insert(document.file_guid, (location.clone(), document.clone()));
+            write_document_tree(
+                out,
+                &format!("AssetPath [{path_index}] resolved candidate"),
+                location,
+                &document,
+                source,
+                index,
+                cache,
+            )?;
+        }
+        if locations.len() > MAX_LOCATIONS_PER_ASSET {
+            let _ = writeln!(out, "  ... {} additional basename matches omitted", locations.len() - MAX_LOCATIONS_PER_ASSET);
+        }
+        if decoded == 0 {
+            let _ = writeln!(out, "  Matching basename(s) were indexed, but none could be decoded.");
+        } else if decoded > 1 {
+            let _ = writeln!(out, "  WARNING: basename is ambiguous; inspect all listed paths before selecting one.");
+        }
+    }
+    Ok(())
+}
+
+fn make_report(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    found: &[FoundAsset],
+    unread: &[String],
+    target: &str,
+) -> Result<String, Box<dyn Error>> {
+    let mut out = String::new();
+    let _ = writeln!(out, "ReSkate donor dependency scan");
+    let _ = writeln!(out, "============================\n");
+    let _ = writeln!(out, "Target: {target}");
+    let _ = writeln!(out, "Unread bundle manifests: {}", unread.len());
+    let _ = writeln!(out, "Global EBX GUIDs indexed: {}", index.guid_names.len());
+    let _ = writeln!(out, "EBX payloads read for GUIDs: {}", index.indexed_documents);
+    let _ = writeln!(out, "EBX payloads unreadable during indexing: {}", index.unreadable_documents);
+    let _ = writeln!(out, "GUID/name conflicts: {}", index.guid_names.conflicts().len());
+    let _ = writeln!(out, "RES IDs indexed: {}", index.by_resource_id.len());
+    let _ = writeln!(out, "Chunk GUIDs indexed: {}", index.by_chunk_guid.len());
+    if !unread.is_empty() {
+        let _ = writeln!(out, "Unread manifests (first {}):", MAX_UNREAD_IN_REPORT);
+        for row in unread.iter().take(MAX_UNREAD_IN_REPORT) {
+            let _ = writeln!(out, "  {row}");
+        }
+        if unread.len() > MAX_UNREAD_IN_REPORT {
+            let _ = writeln!(out, "  ... {} more", unread.len() - MAX_UNREAD_IN_REPORT);
+        }
+    }
+
+    let _ = writeln!(out, "\nTarget matches: {}", found.len());
+    if found.len() != 1 {
+        let _ = writeln!(out, "No unique target was selected; dependency expansion was skipped.");
+        return Ok(out);
+    }
+
+    let asset = &found[0];
+    let _ = writeln!(out, "  TOC:       {}", asset.entry.toc);
+    let _ = writeln!(out, "  Bundle:    {}", asset.entry.bundle);
+    let _ = writeln!(out, "  EBX:       {}", asset.entry.name);
+    let _ = writeln!(out, "  Root type: {}", asset.document.root_type);
+    let _ = writeln!(out, "  File GUID: {}", guid_text(&asset.document.file_guid));
+
+    write_target_fields(&mut out, &asset.document);
+
+    let mut cache = HashMap::new();
+    cache.insert(asset.document.file_guid, (LocatedAsset { entry: asset.entry.clone() }, asset.document.clone()));
+    write_document_tree(
+        &mut out,
+        "Target direct dependency tree",
+        &LocatedAsset { entry: asset.entry.clone() },
+        &asset.document,
+        source,
+        index,
+        &mut cache,
+    )?;
+
+    let asset_paths = extract_asset_paths(&asset.document);
+    write_asset_path_trees(&mut out, source, index, &asset_paths, &mut cache)?;
+
+    let _ = writeln!(out, "\nNotes:");
+    let _ = writeln!(out, "  - All EBX imports are listed, including entries with zero decoded pointer uses.");
+    let _ = writeln!(out, "  - RES resources are resolved by resource ID; MeshSet and Texture headers are decoded when recognized.");
+    let _ = writeln!(out, "  - MeshSet LOD and Texture pixel chunk GUIDs are matched against the global chunk manifest index.");
+    let _ = writeln!(out, "  - This text report is a compact first-layer view; donor_graph.json contains the bounded recursive graph.");
+    let _ = writeln!(out, "  - No cloning or GUID remapping is performed by this diagnostic pass.");
+    Ok(out)
+}
+
+fn create_donor_probe(
+    output: &Path,
+    game_version: u32,
+    asset: &FoundAsset,
+) -> Result<(), Box<dyn Error>> {
+    let title = format!("Donor inspection - {}", asset.entry.name);
+    let mut m = blank_mod(&title, "Local", game_version);
+    let index = m.add_payload(&asset.decoded)?;
+    m.entries.push(Entry {
+        name: asset.entry.name.clone(),
+        stored: Some(Stored {
+            index,
+            size: u64::try_from(asset.decoded.len())?,
+            flags: 0,
+            handler: 0,
+            user: String::new(),
+        }),
+        bundles: vec![bundle_hash(&asset.entry.bundle)],
+        body: Body::Ebx,
+    });
+
+    let bytes = fbmod::write(&m)?;
+    let parsed = fbmod::read(&bytes)?;
+    let stored_index = parsed
+        .entries
+        .last()
+        .and_then(|entry| entry.stored.as_ref())
+        .map(|stored| stored.index)
+        .ok_or("probe entry has no payload")?;
+    let round_trip = parsed.payload(stored_index, None)?;
+    if round_trip != asset.decoded {
+        return Err("donor probe payload did not round-trip byte-for-byte".into());
+    }
+    fs::write(output, bytes)?;
+    Ok(())
+}
+
+
+// -----------------------------------------------------------------------------
+// Dependency graph
+// -----------------------------------------------------------------------------
+
+const DEFAULT_GRAPH_MAX_DEPTH: usize = 5;
+const DEFAULT_GRAPH_MAX_NODES: usize = 10_000;
+const MAX_ASSET_PATH_CANDIDATES: usize = 128;
+
+#[derive(Clone, Debug, Serialize)]
+struct GraphLocation {
+    toc: String,
+    bundle: String,
+    asset_path: String,
+    decoded_size: u32,
+}
+
+impl From<&Listed> for GraphLocation {
+    fn from(entry: &Listed) -> Self {
+        Self {
+            toc: entry.toc.clone(),
+            bundle: entry.bundle.clone(),
+            asset_path: entry.name.clone(),
+            decoded_size: entry.size,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GraphNode {
+    id: String,
+    kind: String,
+    label: String,
+    status: String,
+    depth: usize,
+    path: Option<String>,
+    root_type: Option<String>,
+    instance_type: Option<String>,
+    file_guid: Option<String>,
+    instance_guid: Option<String>,
+    resource_id: Option<String>,
+    resource_type: Option<String>,
+    chunk_guid: Option<String>,
+    locations: Vec<GraphLocation>,
+    properties: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GraphEdge {
+    from: String,
+    to: String,
+    kind: String,
+    label: String,
+    reference: Option<String>,
+    confidence: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DependencyGraph {
+    schema_version: u32,
+    target: String,
+    root: String,
+    max_ebx_depth: usize,
+    max_nodes: usize,
+    nodes: Vec<GraphNode>,
+    edges: Vec<GraphEdge>,
+    diagnostics: Vec<String>,
+    node_counts: BTreeMap<String, usize>,
+    edge_counts: BTreeMap<String, usize>,
+}
+
+struct PendingDocument {
+    location: LocatedAsset,
+    document: Document,
+    depth: usize,
+}
+
+struct GraphBuilder<'s, 'd: 's> {
+    source: &'s Source<'d>,
+    index: &'s GlobalAssetIndex,
+    nodes: BTreeMap<String, GraphNode>,
+    edges: Vec<GraphEdge>,
+    edge_keys: BTreeSet<(String, String, String, String)>,
+    queue: VecDeque<PendingDocument>,
+    expanded: BTreeSet<[u8; 16]>,
+    document_cache: HashMap<[u8; 16], (LocatedAsset, Document)>,
+    max_depth: usize,
+    max_nodes: usize,
+    omitted_nodes: usize,
+    diagnostics: Vec<String>,
+}
+
+fn ebx_node_id(guid: &[u8; 16]) -> String {
+    format!("ebx:{}", guid_text(guid))
+}
+
+fn resource_node_id(resource_type: u32, resource_id: u64) -> String {
+    format!("res:{resource_type:08x}:{resource_id:016x}")
+}
+
+fn chunk_node_id(guid: &[u8; 16]) -> String {
+    format!("chunk:{}", guid_text(guid))
+}
+
+fn graph_locations(locations: &[LocatedAsset]) -> Vec<GraphLocation> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for location in locations {
+        let key = (
+            location.entry.toc.clone(),
+            location.entry.bundle.clone(),
+            location.entry.name.clone(),
+        );
+        if seen.insert(key) {
+            out.push(GraphLocation::from(&location.entry));
+        }
+    }
+    out
+}
+
+impl GraphBuilder<'_, '_> {
+    fn insert_node(&mut self, node: GraphNode) -> bool {
+        if self.nodes.contains_key(&node.id) {
+            return true;
+        }
+        if self.nodes.len() >= self.max_nodes {
+            self.omitted_nodes = self.omitted_nodes.saturating_add(1);
+            return false;
+        }
+        self.nodes.insert(node.id.clone(), node);
+        true
+    }
+
+    fn add_edge(
+        &mut self,
+        from: &str,
+        to: &str,
+        kind: &str,
+        label: impl Into<String>,
+        reference: Option<String>,
+        confidence: &str,
+    ) {
+        let label = label.into();
+        if !self.nodes.contains_key(from) || !self.nodes.contains_key(to) {
+            self.omitted_nodes = self.omitted_nodes.saturating_add(1);
+            return;
+        }
+        let key = (from.to_owned(), to.to_owned(), kind.to_owned(), label.clone());
+        if self.edge_keys.insert(key) {
+            self.edges.push(GraphEdge {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                kind: kind.to_owned(),
+                label,
+                reference,
+                confidence: confidence.to_owned(),
+            });
+        }
+    }
+
+    fn document_node(
+        &mut self,
+        location: &LocatedAsset,
+        document: &Document,
+        depth: usize,
+    ) -> String {
+        let id = ebx_node_id(&document.file_guid);
+        let locations = self
+            .index
+            .by_name
+            .get(&location.entry.name.to_ascii_lowercase())
+            .map(|rows| graph_locations(rows))
+            .unwrap_or_else(|| vec![GraphLocation::from(&location.entry)]);
+        let mut properties = BTreeMap::new();
+        let exported: Vec<String> = document
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, instance)| instance.exported)
+            .map(|(instance_index, instance)| {
+                let type_name = document.type_name(instance_index).unwrap_or("<unknown>");
+                let value = format!("{type_name}@{}", guid_text(&instance.guid));
+                properties.insert(
+                    format!("instance[{instance_index}].type"),
+                    type_name.to_owned(),
+                );
+                properties.insert(
+                    format!("instance[{instance_index}].guid"),
+                    guid_text(&instance.guid),
+                );
+                if let Some(object) = instance.object.as_ref() {
+                    for field_name in ["Name", "Key", "HashedAssetKey"] {
+                        if let Some(field_value) = object.field(field_name) {
+                            properties.insert(
+                                format!("instance[{instance_index}].{field_name}"),
+                                compact_value(field_value),
+                            );
+                        }
+                    }
+                    if let Some(Value::Array(asset_paths, _)) = object.field("AssetPaths") {
+                        properties.insert(
+                            format!("instance[{instance_index}].AssetPaths.count"),
+                            asset_paths.len().to_string(),
+                        );
+                    }
+                    if let Some(Value::Array(param_info, _)) = object.field("ParamInfo") {
+                        properties.insert(
+                            format!("instance[{instance_index}].ParamInfo.count"),
+                            param_info.len().to_string(),
+                        );
+                        let keys: Vec<String> = param_info
+                            .iter()
+                            .filter_map(|parameter| {
+                                let Value::Object(parameter) = parameter else { return None };
+                                let Value::Object(param_key) = parameter.field("ParamKey")? else { return None };
+                                let Value::Guid(guid) = param_key.field("Data")? else { return None };
+                                Some(guid_text(guid))
+                            })
+                            .collect();
+                        if !keys.is_empty() {
+                            properties.insert(
+                                format!("instance[{instance_index}].ParamInfo.keys"),
+                                keys.join(";"),
+                            );
+                        }
+                    }
+                }
+                value
+            })
+            .collect();
+        properties.insert("exported_instance_count".to_owned(), exported.len().to_string());
+        properties.insert("exported_instances".to_owned(), exported.join("; "));
+        properties.insert("import_count".to_owned(), document.imports.len().to_string());
+        properties.insert(
+            "resource_reference_slot_count".to_owned(),
+            document.resource_ref_offsets.len().to_string(),
+        );
+
+        let node = GraphNode {
+            id: id.clone(),
+            kind: "ebx".to_owned(),
+            label: location.entry.name.clone(),
+            status: "present".to_owned(),
+            depth,
+            path: Some(location.entry.name.clone()),
+            root_type: Some(document.root_type.clone()),
+            instance_type: None,
+            file_guid: Some(guid_text(&document.file_guid)),
+            instance_guid: None,
+            resource_id: None,
+            resource_type: None,
+            chunk_guid: None,
+            locations,
+            properties,
+        };
+        self.insert_node(node);
+        id
+    }
+
+    fn unresolved_node(&mut self, id: String, kind: &str, label: &str, depth: usize, reason: &str) {
+        let mut properties = BTreeMap::new();
+        properties.insert("reason".to_owned(), reason.to_owned());
+        let _ = self.insert_node(GraphNode {
+            id,
+            kind: kind.to_owned(),
+            label: label.to_owned(),
+            status: "unresolved".to_owned(),
+            depth,
+            path: None,
+            root_type: None,
+            instance_type: None,
+            file_guid: None,
+            instance_guid: None,
+            resource_id: None,
+            resource_type: None,
+            chunk_guid: None,
+            locations: Vec::new(),
+            properties,
+        });
+    }
+
+    fn queue_document(&mut self, location: LocatedAsset, document: Document, depth: usize) {
+        let id = self.document_node(&location, &document, depth);
+        if depth > self.max_depth {
+            self.diagnostics.push(format!(
+                "Depth limit {} reached at {} ({})",
+                self.max_depth, location.entry.name, id
+            ));
+            return;
+        }
+        if !self.nodes.contains_key(&id) {
+            return;
+        }
+        if !self.expanded.contains(&document.file_guid) {
+            self.document_cache
+                .entry(document.file_guid)
+                .or_insert((location.clone(), document.clone()));
+            self.queue.push_back(PendingDocument {
+                location,
+                document,
+                depth,
+            });
+        }
+    }
+
+    fn resolve_document_guid(
+        &mut self,
+        guid: &[u8; 16],
+    ) -> Result<Option<(LocatedAsset, Document)>, Box<dyn Error>> {
+        if let Some(found) = self.document_cache.get(guid) {
+            return Ok(Some(found.clone()));
+        }
+        let found = cached_document_by_guid(
+            self.source,
+            self.index,
+            guid,
+            &mut self.document_cache,
+        )?;
+        Ok(found)
+    }
+
+    fn add_chunk(&mut self, from: &str, guid: &[u8; 16], edge_kind: &str, label: String, depth: usize) {
+        if is_zero_guid(guid) {
+            self.diagnostics.push(format!(
+                "{} references a zero chunk GUID ({label}); geometry may be embedded in its resource",
+                from
+            ));
+            return;
+        }
+
+        let key = hex(guid).to_ascii_lowercase();
+        let locations = self.index.by_chunk_guid.get(&key).cloned();
+        let id = chunk_node_id(guid);
+        let (status, graph_locs, decoded_size) = match locations.as_ref() {
+            Some(rows) => (
+                "present",
+                graph_locations(rows),
+                rows.first().map(|row| row.entry.size),
+            ),
+            None => ("missing_from_data_folder", Vec::new(), None),
+        };
+        let mut properties = BTreeMap::new();
+        if let Some(size) = decoded_size {
+            properties.insert("logical_size".to_owned(), size.to_string());
+        }
+        properties.insert("verification".to_owned(), "bundle_manifest_only".to_owned());
+        if !self.insert_node(GraphNode {
+            id: id.clone(),
+            kind: "chunk".to_owned(),
+            label: guid_text(guid),
+            status: status.to_owned(),
+            depth,
+            path: None,
+            root_type: None,
+            instance_type: None,
+            file_guid: None,
+            instance_guid: None,
+            resource_id: None,
+            resource_type: None,
+            chunk_guid: Some(guid_text(guid)),
+            locations: graph_locs,
+            properties,
+        }) {
+            return;
+        }
+        self.add_edge(from, &id, edge_kind, label, Some(guid_text(guid)), "direct");
+    }
+
+    fn add_resource(
+        &mut self,
+        from: &str,
+        resource_id: u64,
+        depth: usize,
+    ) {
+        let Some(indexed_locations) = self.index.by_resource_id.get(&resource_id).cloned() else {
+            let id = format!("missing:res:{resource_id:016x}");
+            self.unresolved_node(
+                id.clone(),
+                "missing_resource",
+                &format!("Resource {resource_id:#018x}"),
+                depth,
+                "Resource ID does not occur in any indexed bundle manifest",
+            );
+            self.add_edge(from, &id, "ResourceReference", "resource ID", Some(format!("{resource_id:#018x}")), "direct");
+            return;
+        };
+
+        let Some(resource_type) = indexed_locations.iter().find_map(|location| location.entry.resource_type) else {
+            self.diagnostics.push(format!("Resource {resource_id:#018x} has no resource type in its manifest rows"));
+            return;
+        };
+        // Resource IDs are normally unique across the game, but keep the type in the node key and avoid
+        // accidentally merging entries if a future build reuses an ID for a different resource type.
+        let locations: Vec<LocatedAsset> = indexed_locations
+            .into_iter()
+            .filter(|location| location.entry.resource_type == Some(resource_type))
+            .collect();
+        let Some(first) = locations.first() else { return };
+        let id = resource_node_id(resource_type, resource_id);
+        let mut node = GraphNode {
+            id: id.clone(),
+            kind: "resource".to_owned(),
+            label: first.entry.name.clone(),
+            status: "present".to_owned(),
+            depth,
+            path: Some(first.entry.name.clone()),
+            root_type: None,
+            instance_type: None,
+            file_guid: None,
+            instance_guid: None,
+            resource_id: Some(format!("{resource_id:#018x}")),
+            resource_type: Some(format!("{resource_type:#010x}")),
+            chunk_guid: None,
+            locations: graph_locations(&locations),
+            properties: BTreeMap::new(),
+        };
+        let already_present = self.nodes.contains_key(&id);
+        if !self.insert_node(node.clone()) {
+            return;
+        }
+        self.add_edge(from, &id, "ResourceReference", "EBX resource reference", Some(format!("{resource_id:#018x}")), "direct");
+        if already_present {
+            return;
+        }
+
+        let resource = match self.source.resource(&first.entry.toc, &first.entry.bundle, resource_id) {
+            Ok(resource) => resource,
+            Err(error) => {
+                node.status = "read_error".to_owned();
+                node.properties.insert("read_error".to_owned(), error.to_string());
+                self.nodes.insert(id, node);
+                return;
+            }
+        };
+
+        node.label = resource.name.clone();
+        node.properties.insert("decoded_size".to_owned(), resource.bytes.len().to_string());
+        node.properties.insert("manifest_locations".to_owned(), locations.len().to_string());
+
+        if resource.rtype == TEXTURE {
+            match texture::read(&resource.bytes) {
+                Ok(header) => {
+                    node.properties.insert("resource_kind".to_owned(), "Texture".to_owned());
+                    node.properties.insert("width".to_owned(), header.width.to_string());
+                    node.properties.insert("height".to_owned(), header.height.to_string());
+                    node.properties.insert("format".to_owned(), header.format.to_string());
+                    node.properties.insert("mip_count".to_owned(), header.mip_count.to_string());
+                    node.properties.insert("first_mip".to_owned(), header.first_mip.to_string());
+                    node.properties.insert("flags".to_owned(), format!("{:#06x}", header.flags));
+                    node.properties.insert("chunk_size".to_owned(), header.chunk_size.to_string());
+                    self.add_chunk(&id, &header.chunk, "TexturePixelChunk", "texture pixels".to_owned(), depth + 1);
+                }
+                Err(error) => {
+                    node.properties.insert("parse_error".to_owned(), error.to_string());
+                }
+            }
+        } else if resource.rtype == MESHSET {
+            match meshset::read_resource(&resource.bytes, &resource.meta) {
+                Ok(mesh) => {
+                    let mesh_type = mesh
+                        .header
+                        .get(meshset::HEADER_TYPE)
+                        .and_then(|value| meshset::MeshType::from_u8(*value));
+                    node.properties.insert("resource_kind".to_owned(), "MeshSet".to_owned());
+                    node.properties.insert("mesh_name".to_owned(), mesh.name.clone());
+                    node.properties.insert("mesh_type".to_owned(), format!("{mesh_type:?}"));
+                    node.properties.insert("lod_count".to_owned(), mesh.lods.len().to_string());
+                    node.properties.insert("embedded_tail_size".to_owned(), mesh.tail.len().to_string());
+                    let materials: BTreeSet<String> = mesh
+                        .lods
+                        .iter()
+                        .flat_map(|lod| lod.sections.iter().map(|section| section.name.clone()))
+                        .filter(|name| !name.is_empty())
+                        .collect();
+                    if !materials.is_empty() {
+                        node.properties.insert("materials".to_owned(), materials.into_iter().collect::<Vec<_>>().join("; "));
+                    }
+                    for (lod_index, lod) in mesh.lods.iter().enumerate() {
+                        let lod_label = format!(
+                            "LOD {lod_index} ({} verts, {} index bytes, {} vertex bytes)",
+                            lod.sections.iter().map(|section| u64::from(section.vertices)).sum::<u64>(),
+                            lod.index_bytes,
+                            lod.vertex_bytes
+                        );
+                        self.add_chunk(
+                            &id,
+                            &lod.chunk,
+                            "MeshGeometryChunk",
+                            lod_label,
+                            depth + 1,
+                        );
+                    }
+                }
+                Err(error) => {
+                    node.properties.insert("parse_error".to_owned(), error.to_string());
+                }
+            }
+        } else {
+            node.properties.insert("resource_kind".to_owned(), "unparsed_resource".to_owned());
+        }
+        self.nodes.insert(id, node);
+    }
+
+    fn add_import_edges(&mut self, pending: &PendingDocument, source_id: &str) -> Result<(), Box<dyn Error>> {
+        let uses = external_pointer_uses(&pending.document);
+        for (import_index, import) in pending.document.imports.iter().enumerate() {
+            let child_depth = pending.depth.saturating_add(1);
+            let pointer_uses = uses.get(&import_index).copied().unwrap_or(0);
+            let class_type = match self.resolve_document_guid(&import.file_guid)? {
+                Some((child_location, child_document)) => {
+                    let instance_type = imported_instance_type_name(&child_document, &import.class_guid).to_owned();
+                    let target_id = self.document_node(&child_location, &child_document, child_depth);
+                    self.add_edge(
+                        source_id,
+                        &target_id,
+                        "EBXImport",
+                        format!("import [{import_index}] ({pointer_uses} decoded pointer uses)"),
+                        Some(format!("class_guid={}; instance_type={instance_type}", guid_text(&import.class_guid))),
+                        if pointer_uses > 0 { "direct" } else { "unverified_or_unreferenced" },
+                    );
+                    self.queue_document(child_location, child_document, child_depth);
+                    instance_type
+                }
+                None => {
+                    let target_id = format!("missing:ebx:{}", guid_text(&import.file_guid));
+                    let path = self
+                        .index
+                        .guid_names
+                        .get(&import.file_guid)
+                        .unwrap_or("<unknown EBX>")
+                        .to_owned();
+                    self.unresolved_node(
+                        target_id.clone(),
+                        "missing_ebx",
+                        &path,
+                        child_depth,
+                        "Import file GUID could not be resolved to a readable EBX document",
+                    );
+                    self.add_edge(
+                        source_id,
+                        &target_id,
+                        "EBXImport",
+                        format!("import [{import_index}] ({pointer_uses} decoded pointer uses)"),
+                        Some(format!("file_guid={}; class_guid={}", guid_text(&import.file_guid), guid_text(&import.class_guid))),
+                        if pointer_uses > 0 { "direct" } else { "unverified_or_unreferenced" },
+                    );
+                    "<unresolved>".to_owned()
+                }
+            };
+            let _ = class_type;
+        }
+        Ok(())
+    }
+
+    fn expected_asset_type(asset_type_id: Option<&str>) -> Option<&'static str> {
+        match asset_type_id {
+            Some("1") => Some("DingoMorphPreset"),
+            Some("3") => Some("AppearanceShaderExpressionPreset"),
+            _ => None,
+        }
+    }
+
+    fn add_asset_path_edges(&mut self, pending: &PendingDocument, source_id: &str) -> Result<(), Box<dyn Error>> {
+        let paths = extract_asset_paths(&pending.document);
+        for (path_index, path) in paths.iter().enumerate() {
+            let basename = path
+                .asset_name
+                .rsplit('/')
+                .next()
+                .unwrap_or(path.asset_name.as_str())
+                .to_ascii_lowercase();
+            let child_depth = pending.depth.saturating_add(1);
+            let Some(locations) = self.index.by_basename.get(&basename).cloned() else {
+                let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
+                self.unresolved_node(
+                    missing_id.clone(),
+                    "missing_asset_path",
+                    &path.asset_name,
+                    child_depth,
+                    "No EBX basename matched AssetPaths.AssetName",
+                );
+                self.add_edge(
+                    source_id,
+                    &missing_id,
+                    "AssetPath",
+                    format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
+                    Some(path.asset_name.clone()),
+                    "unresolved",
+                );
+                continue;
+            };
+
+            let expected_type = Self::expected_asset_type(path.asset_type_id.as_deref());
+            let mut candidates: Vec<(LocatedAsset, Document)> = Vec::new();
+            let mut read_failures = 0usize;
+            for location in locations.iter().take(MAX_ASSET_PATH_CANDIDATES) {
+                let size = usize::try_from(location.entry.size)?;
+                let bytes = match self.source.payload(location.entry.file, size) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        read_failures = read_failures.saturating_add(1);
+                        continue;
+                    }
+                };
+                let document = match ebx::read(&bytes) {
+                    Ok(document) => document,
+                    Err(_) => {
+                        read_failures = read_failures.saturating_add(1);
+                        continue;
+                    }
+                };
+                if expected_type.is_none_or(|expected| document.root_type.as_str() == expected) {
+                    self.document_cache.insert(
+                        document.file_guid,
+                        (location.clone(), document.clone()),
+                    );
+                    candidates.push((location.clone(), document));
+                }
+            }
+
+            if candidates.is_empty() {
+                let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
+                let reason = if expected_type.is_some() {
+                    format!("No basename candidate had expected root type {expected_type:?}; {read_failures} candidates unreadable")
+                } else {
+                    format!("No readable EBX basename candidate; {read_failures} candidates unreadable")
+                };
+                self.unresolved_node(
+                    missing_id.clone(),
+                    "unresolved_asset_path",
+                    &path.asset_name,
+                    child_depth,
+                    &reason,
+                );
+                self.add_edge(
+                    source_id,
+                    &missing_id,
+                    "AssetPath",
+                    format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
+                    Some(path.asset_name.clone()),
+                    "unresolved",
+                );
+                continue;
+            }
+
+            let unique_count = candidates
+                .iter()
+                .map(|(_, document)| document.file_guid)
+                .collect::<BTreeSet<_>>()
+                .len();
+            let confidence = if unique_count == 1 { "basename_and_type" } else { "ambiguous_basename_and_type" };
+            for (location, document) in candidates {
+                let target_id = self.document_node(&location, &document, child_depth);
+                self.add_edge(
+                    source_id,
+                    &target_id,
+                    "AssetPath",
+                    format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
+                    Some(path.asset_name.clone()),
+                    confidence,
+                );
+                self.queue_document(location, document, child_depth);
+            }
+
+            if locations.len() > MAX_ASSET_PATH_CANDIDATES {
+                self.diagnostics.push(format!(
+                    "AssetPath {} had {} basename candidates; only first {} examined",
+                    path.asset_name,
+                    locations.len(),
+                    MAX_ASSET_PATH_CANDIDATES
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn expand_document(&mut self, pending: PendingDocument) -> Result<(), Box<dyn Error>> {
+        let file_guid = pending.document.file_guid;
+        if !self.expanded.insert(file_guid) {
+            return Ok(());
+        }
+        let source_id = self.document_node(&pending.location, &pending.document, pending.depth);
+
+        // Imports are retained even when no structured external pointer uses them. Some data can be stored in
+        // boxed/raw records that a generic field walk cannot fully interpret.
+        self.add_import_edges(&pending, &source_id)?;
+        self.add_asset_path_edges(&pending, &source_id)?;
+
+        for resource_id in collect_resource_ids(&pending.document) {
+            self.add_resource(&source_id, resource_id, pending.depth.saturating_add(1));
+        }
+        Ok(())
+    }
+
+    fn build(
+        mut self,
+        root_location: LocatedAsset,
+        root_document: Document,
+        target: &str,
+    ) -> Result<DependencyGraph, Box<dyn Error>> {
+        let root_id = self.document_node(&root_location, &root_document, 0);
+        self.queue_document(root_location, root_document, 0);
+
+        while let Some(pending) = self.queue.pop_front() {
+            self.expand_document(pending)?;
+        }
+
+        if self.omitted_nodes > 0 {
+            self.diagnostics.push(format!(
+                "Node limit {} reached; {} additional node(s) were omitted",
+                self.max_nodes, self.omitted_nodes
+            ));
+        }
+
+        let mut node_counts = BTreeMap::new();
+        for node in self.nodes.values() {
+            *node_counts.entry(node.kind.clone()).or_insert(0) += 1;
+        }
+        let mut edge_counts = BTreeMap::new();
+        for edge in &self.edges {
+            *edge_counts.entry(edge.kind.clone()).or_insert(0) += 1;
+        }
+
+        Ok(DependencyGraph {
+            schema_version: 1,
+            target: target.to_owned(),
+            root: root_id,
+            max_ebx_depth: self.max_depth,
+            max_nodes: self.max_nodes,
+            nodes: self.nodes.into_values().collect(),
+            edges: self.edges,
+            diagnostics: self.diagnostics,
+            node_counts,
+            edge_counts,
+        })
+    }
+}
+
+fn build_dependency_graph(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    root: &FoundAsset,
+    target: &str,
+    max_depth: usize,
+    max_nodes: usize,
+) -> Result<DependencyGraph, Box<dyn Error>> {
+    let builder = GraphBuilder {
+        source,
+        index,
+        nodes: BTreeMap::new(),
+        edges: Vec::new(),
+        edge_keys: BTreeSet::new(),
+        queue: VecDeque::new(),
+        expanded: BTreeSet::new(),
+        document_cache: HashMap::new(),
+        max_depth,
+        max_nodes,
+        omitted_nodes: 0,
+        diagnostics: Vec::new(),
+    };
+    builder.build(
+        LocatedAsset { entry: root.entry.clone() },
+        root.document.clone(),
+        target,
+    )
+}
+
+fn graph_to_dot(graph: &DependencyGraph) -> String {
+    fn quote(value: &str) -> String {
+        value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    }
+    let mut out = String::from("digraph ReSkateDependencies {\n  rankdir=LR;\n  graph [overlap=false];\n  node [shape=box, fontsize=9];\n");
+    for node in &graph.nodes {
+        let label = match node.kind.as_str() {
+            "ebx" => format!("EBX\n{}\n{}", node.label, node.root_type.as_deref().unwrap_or("?")),
+            "resource" => format!("RES\n{}\n{}", node.label, node.resource_id.as_deref().unwrap_or("?")),
+            "chunk" => format!("CHUNK\n{}", node.label),
+            _ => format!("{}\n{}\n{}", node.kind, node.label, node.status),
+        };
+        let _ = writeln!(out, "  \"{}\" [label=\"{}\"];", quote(&node.id), quote(&label));
+    }
+    for edge in &graph.edges {
+        let _ = writeln!(
+            out,
+            "  \"{}\" -> \"{}\" [label=\"{}\"];",
+            quote(&edge.from),
+            quote(&edge.to),
+            quote(&format!("{}: {}", edge.kind, edge.label))
+        );
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn graph_summary(graph: &DependencyGraph) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "ReSkate dependency graph");
+    let _ = writeln!(out, "========================");
+    let _ = writeln!(out, "Target: {}", graph.target);
+    let _ = writeln!(out, "Root: {}", graph.root);
+    let _ = writeln!(out, "Max EBX recursion depth: {}", graph.max_ebx_depth);
+    let _ = writeln!(out, "Nodes: {}", graph.nodes.len());
+    for (kind, count) in &graph.node_counts {
+        let _ = writeln!(out, "  {kind}: {count}");
+    }
+    let _ = writeln!(out, "Edges: {}", graph.edges.len());
+    for (kind, count) in &graph.edge_counts {
+        let _ = writeln!(out, "  {kind}: {count}");
+    }
+    let unresolved: Vec<&GraphNode> = graph.nodes.iter().filter(|node| node.status != "present").collect();
+    let _ = writeln!(out, "Unresolved/non-present nodes: {}", unresolved.len());
+    for node in unresolved {
+        let reason = node.properties.get("reason").map(String::as_str).unwrap_or(node.status.as_str());
+        let _ = writeln!(out, "  {} [{}]: {} ({reason})", node.id, node.kind, node.label);
+    }
+    if !graph.diagnostics.is_empty() {
+        let _ = writeln!(out, "Diagnostics: {}", graph.diagnostics.len());
+        for diagnostic in &graph.diagnostics {
+            let _ = writeln!(out, "  - {diagnostic}");
+        }
+    }
+    out
+}
+
+fn write_graph_outputs(
+    output_dir: &Path,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    root: &FoundAsset,
+    target: &str,
+    max_depth: usize,
+    max_nodes: usize,
+) -> Result<DependencyGraph, Box<dyn Error>> {
+    let graph = build_dependency_graph(source, index, root, target, max_depth, max_nodes)?;
+    let json_path = output_dir.join("donor_graph.json");
+    let dot_path = output_dir.join("donor_graph.dot");
+    let summary_path = output_dir.join("donor_graph_summary.txt");
+
+    fs::write(&json_path, serde_json::to_vec_pretty(&graph)?)?;
+    fs::write(&dot_path, graph_to_dot(&graph))?;
+    fs::write(&summary_path, graph_summary(&graph))?;
+    Ok(graph)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args_os().skip(1);
+    let Some(data_root) = args.next() else {
+        eprintln!("Usage: reskate-donor-probe <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
+        std::process::exit(2);
+    };
+    let Some(oodle_path) = args.next() else {
+        eprintln!("Missing Oodle DLL path. On Windows, pass the game's oo2core_9_win64.dll.");
+        std::process::exit(2);
+    };
+    let Some(output_dir) = args.next() else {
+        eprintln!("Missing output folder.");
+        std::process::exit(2);
+    };
+    let target = args
+        .next()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| DEFAULT_ITEM.to_owned());
+    let game_version = args
+        .next()
+        .map(|value| value.to_string_lossy().parse::<u32>())
+        .transpose()?
+        .unwrap_or(GAME_VERSION);
+    let max_graph_depth = args
+        .next()
+        .map(|value| value.to_string_lossy().parse::<usize>())
+        .transpose()?
+        .unwrap_or(DEFAULT_GRAPH_MAX_DEPTH);
+
+    let data_root = PathBuf::from(data_root);
+    let oodle_path = PathBuf::from(oodle_path);
+    let output_dir = PathBuf::from(output_dir);
+    fs::create_dir_all(&output_dir)?;
+
+    let folder = Folder::open(&data_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+    let source = Source {
+        folder: &folder,
+        base: Some(&folder),
+        oodle: Some(&oodle),
+    };
+
+    let empty = blank_mod("Empty donor extraction", "Local", game_version);
+    let empty_path = output_dir.join("empty.fbmod");
+    write_fbmod(&empty_path, &empty)?;
+
+    let mut unread = Vec::new();
+    let index = build_global_index(&source, &folder, &mut unread)?;
+    let found = load_target_candidates(&source, &index, &target)?;
+    if found.is_empty() {
+        return Err(format!("Did not find {target} in the supplied Data folder.").into());
+    }
+    if found.len() != 1 {
+        let candidates = found
+            .iter()
+            .map(|asset| format!("{} :: {}", asset.entry.toc, asset.entry.bundle))
+            .collect::<Vec<_>>()
+            .join("\n  ");
+        return Err(format!("Found {} copies of {target}; refusing to guess:\n  {candidates}", found.len()).into());
+    }
+
+    let report = make_report(&source, &index, &found, &unread, &target)?;
+    let report_path = output_dir.join("donor_report.txt");
+    fs::write(&report_path, &report)?;
+
+    let graph = write_graph_outputs(
+        &output_dir,
+        &source,
+        &index,
+        &found[0],
+        &target,
+        max_graph_depth,
+        DEFAULT_GRAPH_MAX_NODES,
+    )?;
+
+    let probe_path = output_dir.join("donor_probe.fbmod");
+    create_donor_probe(&probe_path, game_version, &found[0])?;
+
+    println!("\n{}", graph_summary(&graph));
+    println!("Created: {}", empty_path.display());
+    println!("Created: {}", probe_path.display());
+    println!("Report:  {}", report_path.display());
+    println!("Graph:   {}", output_dir.join("donor_graph.json").display());
+    println!("DOT:     {}", output_dir.join("donor_graph.dot").display());
+    println!("The donor_probe is an existing-asset override for inspection, not a new selectable cosmetic.");
+    Ok(())
+}

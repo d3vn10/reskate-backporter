@@ -1,0 +1,11 @@
+[package]
+name = "reskate-backporter"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+primase-reskate = "0.2"
+frostbite-formats = "0.3"
+primase-foundations = "0.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

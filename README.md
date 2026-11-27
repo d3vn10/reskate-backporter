@@ -1,0 +1,70 @@
+# ReSkate Backporter
+
+A Rust tool for backporting cosmetics from newer or different games into ReSkate by analyzing, comparing, extracting, and packaging their required assets.
+
+## Goal
+
+The goal is to take a cosmetic from a source game's Data folder and make it work in ReSkate, even when some of its assets or dependencies do not exist in ReSkate's version of the game.
+
+A donor cosmetic from ReSkate is provided as a reference, but the tool must also be able to resolve assets against the **entire ReSkate Data folder**, not just the donor cosmetic's dependencies.
+
+The final output should be a functional backported cosmetic with all required assets, references, and collection registrations.
+
+## How it should work
+
+1. **Scan both installations.** Build independent indexes of their EBX assets, RES resources, chunks, GUIDs, and bundle locations.
+
+2. **Analyze the source cosmetic.** Starting from its EBX, recursively traverse all dependencies and references. Every referenced asset must be resolvable within the source game's Data folder.
+
+3. **Resolve dependencies in ReSkate.** Look for each dependency using its actual asset path, GUID, resource ID, or chunk GUID. Do not use fuzzy matching, basename searches, or content searches to discover alternative assets.
+
+4. **Compare existing assets.** If an exact reference exists in ReSkate, perform a lightweight, format-aware comparison against the source version. The purpose is to establish whether reusing the ReSkate version will preserve the source asset's behavior.
+
+5. **Extract what is necessary.**
+   - If an asset is missing from ReSkate, extract it from the source installation.
+   - If an existing asset has meaningful differences, extract the source version as a separate asset.
+   - If an asset is equivalent, reuse the existing ReSkate version.
+   - If equivalence cannot be established, flag it for review rather than assuming it is safe.
+
+6. **Build the backport.** Include extracted assets and their dependencies, preserve or update references as necessary, and register assets in the `itemcollection` and any other collections required by the game.
+
+7. **Validate the result.** Walk the complete dependency graph and ensure every reference resolves either to an existing ReSkate asset or to an asset supplied by the backport.
+
+## Comparison philosophy
+
+Comparison should be structural and format-aware rather than relying solely on raw file hashes.
+
+Examples include:
+- **EBX:** Compare instance types, fields, values, arrays, references, and imported instance types.
+- **RES:** Compare resource types and available metadata.
+- **Chunks:** Compare decoded payloads using hashes where possible.
+- **MeshSets:** Compare mesh counts, LODs, geometry metadata, and material references.
+- **Textures:** Compare dimensions, formats, mip levels, and content where practical.
+
+Comparison must also account for dependencies. An asset that appears unchanged may still behave differently if one of its referenced assets has changed.
+
+The goal is not necessarily to perform an exhaustive semantic comparison of every asset. It is to provide enough confidence to determine whether an existing ReSkate reference can safely replace the source game's version.
+
+## Current implementation
+
+The existing Rust project already includes:
+- Frostbite Data folder and TOC scanning.
+- Global asset indexing for EBX, RES, and chunks.
+- EBX decoding and inspection.
+- Dependency extraction and recursive dependency graph generation.
+- Resource, MeshSet, and texture inspection.
+- FBMOD generation and donor asset probing.
+- JSON, DOT, and text reporting.
+
+The next major steps are dual-installation support, cross-installation dependency resolution, structural asset comparison, extraction of missing or modified assets, and collection/bundle integration.
+
+## Important design principles
+
+- Keep source and ReSkate asset indexes separate. Their GUIDs and resource IDs belong to their respective installations.
+- Exact references determine which assets are compared. Content comparison does not discover replacement assets.
+- Never assume matching names or identifiers guarantee equivalent behavior.
+- Reuse existing ReSkate assets only when their equivalence has been verified.
+- Every source dependency must be accounted for.
+- The final backport must be self-contained with respect to all assets that ReSkate does not already provide.
+
+The intended result is an automated cosmetic backporting workflow, not just a dependency scanner or asset extraction utility.
