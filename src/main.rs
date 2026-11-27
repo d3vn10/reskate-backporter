@@ -2652,11 +2652,18 @@ fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView
     let bundles = usize::try_from(table_u64(data, 24)?)?;
     let count = table_u32(data, 72)?;
     let bundle_count = table_u32(data, 76)?;
-    if pool != 128 || bundles <= pool || lookups <= bundles || bundles % 16 != 0 || lookups % 16 != 0
-        || table_u32(data, 92)? != 1 || count > 200_000 || bundle_count < 2 || bundle_count > 100_000
-        || bundles.checked_add(usize::try_from(bundle_count)? * 8) != Some(lookups)
-        || lookups.checked_add(usize::try_from(count)? * 16) != Some(payload) {
-        return Err("Bundle-reference table layout or counts differ from the supported format.".into());
+    let expected_lookups = bundles.checked_add(usize::try_from(bundle_count)?.saturating_mul(8));
+    let expected_payload = lookups.checked_add(usize::try_from(count)?.saturating_mul(16));
+    let relocation_version = table_u32(data, 92)?;
+    let invalid = pool != 128 || bundles <= pool || lookups <= bundles
+        || bundles % 16 != 0 || lookups % 16 != 0
+        || relocation_version != 1 || count > 200_000 || bundle_count < 2 || bundle_count > 100_000
+        || expected_lookups != Some(lookups) || expected_payload != Some(payload);
+    if invalid {
+        return Err(format!(
+            "Bundle-reference table layout or counts differ from the supported format: data_len={}, payload={payload}, pool={pool}, bundles={bundles}, lookups={lookups}, preset_count={count}, bundle_count={bundle_count}, expected_lookups={expected_lookups:?}, expected_payload={expected_payload:?}, relocation_version={relocation_version}.",
+            data.len()
+        ).into());
     }
 
     let mut bundle_names = Vec::with_capacity(usize::try_from(bundle_count)?);
