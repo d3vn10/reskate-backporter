@@ -2432,7 +2432,7 @@ fn graph_asset_to_project(
                     break;
                 }
             }
-            let (location, data, document) = selected
+            let (_location, data, document) = selected
                 .ok_or_else(|| format!("Could not load source EBX {path} with the GUID recorded in its dependency graph"))?;
             let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
             bundles.sort();
