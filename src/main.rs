@@ -2215,7 +2215,7 @@ fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<
         out.extend_from_slice(&asset.data);
     }
 
-    if out.get(..8) != Some(b"RSPROJT1") {
+    if out.get(..8) != Some(&b"RSPROJT1"[..]) {
         return Err("FBPROJECT header validation failed".into());
     }
     fs::write(path, out)?;
@@ -2372,7 +2372,6 @@ fn build_project_assets(
     collection_location: &LocatedAsset,
     collection: &Document,
     item_path: &str,
-    item_class_guid: [u8; 16],
 ) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
     let incomplete: Vec<String> = graph.nodes.iter()
         .filter(|node| node.kind == "unresolved_asset_path" || node.status != "present")
@@ -2429,7 +2428,6 @@ fn build_project_assets(
     if !assets.iter().any(|asset| asset.kind == 1 && asset.user_data == "reskate-backporter:item-collection-registration:v1") {
         return Err("The modified item collection was not included in the project.".into());
     }
-    let _ = item_class_guid;
     Ok(assets)
 }
 
@@ -2760,34 +2758,40 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         "item_collection_imports.txt",
     ] {
         let path = output_dir.join(stale);
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
+        if path.exists() { fs::remove_file(path)?; }
     }
 
-    let registration = match register_source_item_in_reskate_collection(
-        &source, &source_index, &reskate, &reskate_index, &source_found[0], &output_dir, GAME_VERSION,
-    ) {
-        Ok(registration) => {
-            fs::write(output_dir.join("item_collection_registration.json"), serde_json::to_vec_pretty(&registration)?)?;
-            let mut summary = String::new();
-            let _ = writeln!(summary, "Source collection: {}", registration.source_collection);
-            let _ = writeln!(summary, "ReSkate collection: {}", registration.reskate_collection);
-            let _ = writeln!(summary, "Item: {}", registration.item_path);
-            let _ = writeln!(summary, "File GUID: {}", registration.item_file_guid);
-            let _ = writeln!(summary, "Class GUID: {}", registration.item_class_guid);
-            let _ = writeln!(summary, "Import index: {}", registration.import_index);
-            let _ = writeln!(summary, "Appended new array entry: {}", registration.appended);
-            let _ = writeln!(summary, "FBMOD: {}", registration.output_mod);
-            fs::write(output_dir.join("item_collection_registration.txt"), summary)?;
-            Some(registration)
-        }
-        Err(error) => {
-            fs::write(output_dir.join("item_collection_registration.txt"), format!("Registration patch not generated: {error}\n"))?;
-            eprintln!("Item collection registration was not generated: {error}");
-            None
-        }
-    };
+    let (mut registration, collection_location, collection_document) =
+        register_source_item_in_reskate_collection(
+            &source, &source_index, &reskate, &reskate_index, &source_found[0],
+        )?;
+
+    let project_assets = build_project_assets(
+        &source,
+        &source_index,
+        &reskate_index,
+        &source_graph,
+        &collection_location,
+        &collection_document,
+        &source_item,
+    )?;
+    let project_stem = source_item.rsplit('/').next().unwrap_or("backported_cosmetic");
+    let project_path = output_dir.join(format!("{project_stem}.fbproject"));
+    write_fbproject(&project_path, project_stem, &project_assets)?;
+    registration.output_project = project_path.display().to_string();
+
+    fs::write(output_dir.join("item_collection_registration.json"), serde_json::to_vec_pretty(&registration)?)?;
+    let mut registration_summary = String::new();
+    let _ = writeln!(registration_summary, "Source collection: {}", registration.source_collection);
+    let _ = writeln!(registration_summary, "ReSkate collection: {}", registration.reskate_collection);
+    let _ = writeln!(registration_summary, "Item: {}", registration.item_path);
+    let _ = writeln!(registration_summary, "File GUID: {}", registration.item_file_guid);
+    let _ = writeln!(registration_summary, "Class GUID: {}", registration.item_class_guid);
+    let _ = writeln!(registration_summary, "Import index: {}", registration.import_index);
+    let _ = writeln!(registration_summary, "Appended new array entry: {}", registration.appended);
+    let _ = writeln!(registration_summary, "FBPROJECT: {}", registration.output_project);
+    let _ = writeln!(registration_summary, "Project assets: {}", project_assets.len());
+    fs::write(output_dir.join("item_collection_registration.txt"), registration_summary)?;
 
     let comparisons = compare_source_graph(&source_graph, &reskate_index, &reskate, &donor_graph);
     let report = CompareReport {
@@ -2838,10 +2842,9 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     println!("JSON:   {}", output_dir.join("backport_comparison.json").display());
     println!("Source graph: {}", output_dir.join("source_graph.json").display());
     println!("Donor graph:  {}", output_dir.join("donor_graph.json").display());
-    if let Some(registration) = registration {
-        println!("Item collection patch: {}", registration.output_mod);
-    }
-    println!("No cosmetic or dependency assets were extracted; the FBMOD contains only the item collection override.");
+    println!("Editable ReSkate Studio project: {}", registration.output_project);
+    println!("Project assets: {}", project_assets.len());
+    println!("Open the .fbproject in ReSkate Studio, add it to the builder, and compile there.");
     Ok(())
 }
 
