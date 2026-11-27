@@ -1,0 +1,365 @@
+ReSkate cosmetic backport dependency comparison
+===============================================
+Source cosmetic: items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001
+ReSkate donor:   items/cust_tops/own_topshirt_adidas_tshirtrelaxed_00001
+Source graph nodes: 94
+Donor graph nodes:  87
+Source unreadable manifest entries: 0
+ReSkate unreadable manifest entries: 0
+
+Source dependencies and ReSkate resolution:
+
+[missing_exact_chunk_guid_from_reskate] 06e547cf-2a16-a729-ea52-76cc2875e799 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 08a71281-f605-91ce-80e8-1777b1a54bc5 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 0e42028c-3896-0e7b-6787-10a746ab735f (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 262b5509-f9e5-3e0f-c6a9-fae23e7ae821 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 28d79df5-6431-378c-39b9-a18a184a4771 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 327faf94-65ef-0782-081a-e32815a134fb (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 37cc7d44-d137-17e9-572a-a70cba1f166f (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 63e79d66-ecec-ab1b-ebec-d9b99b4da2e1 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 67653032-dd09-d634-53cc-bffefe525ad1 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] 92674088-1b91-123b-6814-ff8367455d65 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] b33435db-d0bb-37b3-2c15-2378963715af (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] b4804e13-6691-1bc6-9e9c-f0bef522b5b1 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] c1ebb753-e0ab-60dc-27ba-4bf6f7992105 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] d6b5cca7-47f2-87dd-cba2-0a2a1b9e56d3 (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[missing_exact_chunk_guid_from_reskate] fc440e68-d777-c09f-0701-206593b4fbab (chunk)
+  Note: The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/detail/param_detailscalemultiplier_clothing (ebx)
+  ReSkate: common/shadercomponents/parameters/detail/param_detailscalemultiplier_clothing [root_type=ShaderExpressionParameter, file_guid=0227462b-7b3d-42a9-9aad-bca40d49b862]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_color_0 (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_color_0 [root_type=ShaderExpressionParameter, file_guid=04515d31-855d-4e69-b60b-63044b171c66]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/lines/param_usestitches (ebx)
+  ReSkate: common/shadercomponents/parameters/character/lines/param_usestitches [root_type=ShaderExpressionParameter, file_guid=05c21069-9c93-40e3-b72e-b1c2ec118f7a]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [root_type=SkinnedMeshAsset, file_guid=064fccab-3a9f-bfee-59a6-95215ed21bfb]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_offsetvertical (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_offsetvertical [root_type=ShaderExpressionParameter, file_guid=06d78cad-783a-41b3-9741-24a30287c9d0]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb [root_type=TextureAsset, file_guid=09a5dfaf-0ff0-11f0-bb06-93761cc87dd3]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_offsethorizontal (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_offsethorizontal [root_type=ShaderExpressionParameter, file_guid=09c3bd58-27ef-4fe3-83ba-0f631952d4e2]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region1/param_region_color_1 (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region1/param_region_color_1 [root_type=ShaderExpressionParameter, file_guid=0a9bd963-f600-4b1b-b9ba-d182bad1d729]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[missing_from_reskate_exact_path_and_filename] characters/materials/logo/licensed/krooked/logo_krooked_2x2_001_co (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_color_0a (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_color_0a [root_type=ShaderExpressionParameter, file_guid=226f624a-dd46-4868-8480-73cf80ed74ad]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_aspect (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_aspect [root_type=ShaderExpressionParameter, file_guid=2fccce13-b4a2-4736-9c05-fa56cf733199]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/renderbones/exp_renderbones_1jointverletraise (ebx)
+  ReSkate: characters/renderbones/exp_renderbones_1jointverletraise [root_type=DingoRenderbonesExpressionGraph, file_guid=325f3ffe-dfa3-4979-9c04-95c0451d9509]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_aspect (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_aspect [root_type=ShaderExpressionParameter, file_guid=34141333-3215-41d4-b69b-1a8d0f3fb321]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_scale (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_scale [root_type=ShaderExpressionParameter, file_guid=36e5f764-b1cc-4508-8a0d-5409bec3713a]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_color_0b (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_color_0b [root_type=ShaderExpressionParameter, file_guid=41f31f10-2d33-49e5-9146-64ac5b7d9d39]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/lines/param_stitchcolor (ebx)
+  ReSkate: common/shadercomponents/parameters/character/lines/param_stitchcolor [root_type=ShaderExpressionParameter, file_guid=442c90a2-fe0f-466d-93d4-7f9262f4d5f6]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/renderbones/exp_renderbones_1jointverletcollisionwind (ebx)
+  ReSkate: characters/renderbones/exp_renderbones_1jointverletcollisionwind [root_type=DingoRenderbonesExpressionGraph, file_guid=44a7ee23-26d7-45d4-aaa5-18c2de3cd2ea]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/renderbones/cas_renderbones_mainlodpolicy (ebx)
+  ReSkate: characters/renderbones/cas_renderbones_mainlodpolicy [root_type=RiggingLodPolicy, file_guid=4c72c37b-5eb6-4908-aae7-afe4b5897498]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/lines/param_stichcolorc (ebx)
+  ReSkate: common/shadercomponents/parameters/character/lines/param_stichcolorc [root_type=ShaderExpressionParameter, file_guid=52bea937-bdfc-499c-9247-e6611d55808f]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk [root_type=TextureAsset, file_guid=57f8847a-3652-419e-b396-6b7d0603a9a2]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/common/lodgroups/cas_default_lodgroup (ebx)
+  ReSkate: characters/maincharacters/common/lodgroups/cas_default_lodgroup [root_type=MeshLodGroup, file_guid=5db98c42-03b6-4e3b-ba7b-e8ed5318c837]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[missing_from_reskate_exact_path_and_filename] characters/materials/logo/licensed/krooked/logo_krooked_2x1_001_co (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_offsethorizontal (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_offsethorizontal [root_type=ShaderExpressionParameter, file_guid=5fb31d62-be7d-4d95-976e-347e2b595195]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/lines/param_stitchesrgb (ebx)
+  ReSkate: common/shadercomponents/parameters/character/lines/param_stitchesrgb [root_type=ShaderExpressionParameter, file_guid=63fa5aba-6476-466b-87ed-6694d8ed8441]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/base/param_base_void (ebx)
+  ReSkate: common/shadercomponents/parameters/base/param_base_void [root_type=ShaderExpressionParameter, file_guid=65615b5b-f653-4d3c-952f-7839a3d3c6d7]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_color_transition (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_color_transition [root_type=ShaderExpressionParameter, file_guid=675b81a0-f024-4647-8b08-6b1dcfe48ddd]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_offsetvertical (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_offsetvertical [root_type=ShaderExpressionParameter, file_guid=68705154-95bf-4354-a003-863acbc4d5f5]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/common/metamorph/cas_rsp_body_complex_dmgraph (ebx)
+  ReSkate: characters/maincharacters/generic/cas/common/metamorph/cas_rsp_body_complex_dmgraph [root_type=DingoMorphNodeGraph, file_guid=6b54751f-d23b-4002-8967-e4ee7fb55481]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region2/param_region_color_2b (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region2/param_region_color_2b [root_type=ShaderExpressionParameter, file_guid=702d3ea6-05cf-4ced-8a14-f93422aeb75e]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/base/param_base_ny (ebx)
+  ReSkate: common/shadercomponents/parameters/base/param_base_ny [root_type=ShaderExpressionParameter, file_guid=7750a76d-ab99-4cc8-9bda-6c29ec88c06e]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/param_usemultilogo (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/param_usemultilogo [root_type=ShaderExpressionParameter, file_guid=77f9e9a8-caf2-4cde-89fd-b62e90edf218]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region2/param_region_color_2 (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region2/param_region_color_2 [root_type=ShaderExpressionParameter, file_guid=7aaab265-2c0e-42b8-9b5a-931017c82531]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb [root_type=TextureAsset, file_guid=81c5198b-3586-4d40-8664-8f6c6e10470d]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/lines/param_stitchcolora (ebx)
+  ReSkate: common/shadercomponents/parameters/character/lines/param_stitchcolora [root_type=ShaderExpressionParameter, file_guid=83ae2b8f-00c6-471d-9704-2f343f225d8a]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_renderbones (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_renderbones [root_type=DingoRenderbonesData, file_guid=8580792b-54a6-11ef-bd53-80bc4f2f8c80]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region2/param_region_color_2a (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region2/param_region_color_2a [root_type=ShaderExpressionParameter, file_guid=8f2aad9a-abc1-4395-8244-3bb3ca101f2b]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[missing_from_reskate_exact_path_and_filename] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001 (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[missing_from_reskate_exact_path_and_filename] characters/maincharacters/generic/cas/clothing/licensed/krooked/apparel/top/shirt/tshirtrelaxed/2023/colorways/krooked_shirt_tshirtrelaxed_00001_ap (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[missing_from_reskate_exact_path_and_filename] thumbnail/cdn/img_own_topshirt_krooked_tshirtrelaxed_00001 (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c [root_type=TextureAsset, file_guid=9a06bd77-a3e0-4ae3-a72a-9f34242a72bd]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[missing_from_reskate_exact_path_and_filename] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001_lrg (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[missing_from_reskate_exact_path_and_filename] thumbnail/cdn/img_own_topshirt_krooked_tshirtrelaxed_00001_lrg (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind (ebx)
+  ReSkate: characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind [root_type=DingoRenderbonesExpressionGraph, file_guid=a047b984-9135-42f4-9dbc-0fb408fb8185]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region1/param_region_color_1a (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region1/param_region_color_1a [root_type=ShaderExpressionParameter, file_guid=b1fef5ef-2ae0-472e-98f6-36700d096d9e]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/lines/param_tonesoverall (ebx)
+  ReSkate: common/shadercomponents/parameters/character/lines/param_tonesoverall [root_type=ShaderExpressionParameter, file_guid=b2e5962e-a971-4576-82cd-203e620d05df]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/param_usegraphic (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/param_usegraphic [root_type=ShaderExpressionParameter, file_guid=b4d4144f-4752-4aec-b3c8-6750fb24c213]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/configuration/enum/param_logoapplicationmode (ebx)
+  ReSkate: common/shadercomponents/configuration/enum/param_logoapplicationmode [root_type=ShaderExpressionParameter, file_guid=bd670af9-7a90-4421-b478-2a27d89ab03e]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region1/param_region_color_1b (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region1/param_region_color_1b [root_type=ShaderExpressionParameter, file_guid=c1f5805d-4234-4900-9149-bf88e151de67]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_enum_0a (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_enum_0a [root_type=ShaderExpressionParameter, file_guid=c47ddde6-a1ff-424d-a49f-14f3a7e36c56]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/configuration/enum/characterclothingmaterialtag (ebx)
+  ReSkate: common/shadercomponents/configuration/enum/characterclothingmaterialtag [root_type=EnumTypeInfoAsset, file_guid=c5bb0440-9d24-4b17-9411-62db78f85520]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/pattern/param_pattern_colormode (ebx)
+  ReSkate: common/shadercomponents/parameters/pattern/param_pattern_colormode [root_type=ShaderExpressionParameter, file_guid=c614f874-6693-447d-8522-3036ab275cb6]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/base/param_base_c (ebx)
+  ReSkate: common/shadercomponents/parameters/base/param_base_c [root_type=ShaderExpressionParameter, file_guid=c6852d13-bb32-412f-b038-8194e2a3c21d]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_co (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_co [root_type=ShaderExpressionParameter, file_guid=c7b34677-4072-4f42-a787-3289d9a3505f]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[missing_from_reskate_exact_path_and_filename] items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001 (ebx)
+  Note: No EBX with this exact path or filename exists in the ReSkate index.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/base/param_base_msk (ebx)
+  ReSkate: common/shadercomponents/parameters/base/param_base_msk [root_type=ShaderExpressionParameter, file_guid=d7561ced-e374-49d4-a6cd-9bc3c2657b97]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] items/cust_tops/cust_tops (ebx)
+  ReSkate: items/cust_tops/cust_tops [root_type=DelMarItemTypeAsset, file_guid=d9372eac-cf2b-4310-b1b1-8a8d792d0bf5]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny [root_type=TextureAsset, file_guid=db58a7de-732c-4370-96ed-ca4374ea0490]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_complex_dmpreset (ebx)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_complex_dmpreset [root_type=DingoMorphPreset, file_guid=e0304bb5-fa33-436f-bf92-e8130affe024]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_enum_0b (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_enum_0b [root_type=ShaderExpressionParameter, file_guid=e1f51a22-ad1f-46bd-8c54-0afbd0510107]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_scale (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic0/param_graphic0_scale [root_type=ShaderExpressionParameter, file_guid=e790dccd-4a04-496a-b23a-d587f987c1dc]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/regions/region0/param_region_enum_0 (ebx)
+  ReSkate: common/shadercomponents/parameters/regions/region0/param_region_enum_0 [root_type=ShaderExpressionParameter, file_guid=eaf3493d-b992-4ab4-bed6-f1a02b491d08]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_co (ebx)
+  ReSkate: common/shadercomponents/parameters/character/clothing/graphic/graphic1/param_graphic1_co [root_type=ShaderExpressionParameter, file_guid=ec9db3ca-bcd6-46eb-b794-7516b9cfef86]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/configuration/enum/logoapplicationmode (ebx)
+  ReSkate: common/shadercomponents/configuration/enum/logoapplicationmode [root_type=EnumTypeInfoAsset, file_guid=f1ea0cb2-9ff6-4a77-a5d8-8caf6243f77f]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] animation/dingo/skaterphysicsinformationds (ebx)
+  ReSkate: animation/dingo/skaterphysicsinformationds [root_type=DofSetAsset, file_guid=f6b74dda-d9ff-5ef9-f6b7-4ddad9ff5ef9]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/parameters/mode/param_forceproxy (ebx)
+  ReSkate: common/shadercomponents/parameters/mode/param_forceproxy [root_type=ShaderExpressionParameter, file_guid=f702ab43-9e16-4ff4-a81a-2752f2487717]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[exact_path_and_root_type_match_needs_field_comparison] common/shadercomponents/configuration/enum/colormodeenum (ebx)
+  ReSkate: common/shadercomponents/configuration/enum/colormodeenum [root_type=EnumTypeInfoAsset, file_guid=f9d11c71-57ea-4a45-8978-8852ee5f8d25]
+  Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh (resource)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_complex_dmpreset_cas_main_bundlereftable]
+  Donor MeshSet candidate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [res:49b156d4:c22e4cb806538b93] LODs=6 materials=Top_mat
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: Donor MeshSet has matching type, LOD count, and material-name signature. This is a structural lead only; geometry and material behavior are not proven equivalent.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny (resource)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[no_unique_reskate_resource_match_found] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001 (resource)
+  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c (resource)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb (resource)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[no_unique_reskate_resource_match_found] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001_lrg (resource)
+  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+
+[no_unique_reskate_resource_match_found] characters/materials/logo/licensed/krooked/logo_krooked_2x2_001_co (resource)
+  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk (resource)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb (resource)
+  ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[no_unique_reskate_resource_match_found] characters/materials/logo/licensed/krooked/logo_krooked_2x1_001_co (resource)
+  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/renderbones/exp_renderbones_1jointverletcollisionwind (resource)
+  ReSkate: characters/renderbones/exp_renderbones_1jointverletcollisionwind [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/renderbones/exp_renderbones_1jointverletraise (resource)
+  ReSkate: characters/renderbones/exp_renderbones_1jointverletraise [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+[same_resource_id_and_type_needs_payload_comparison] characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind (resource)
+  ReSkate: characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]
+  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+
+Source graph diagnostics:
+
+ReSkate donor graph diagnostics:

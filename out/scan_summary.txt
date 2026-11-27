@@ -1,0 +1,13 @@
+ReSkate Backporter item discovery
+=================================
+Source EBX items:  6029
+ReSkate EBX items: 6111
+New item paths:   108
+Removed item paths: 190
+Net item change:  -82
+
+Source unreadable manifest/document entries: 0
+ReSkate unreadable manifest/document entries: 0
+
+New item paths:     G:\ReSkatePlus\out\new_items.txt
+Removed item paths: G:\ReSkatePlus\out\removed_items.txt

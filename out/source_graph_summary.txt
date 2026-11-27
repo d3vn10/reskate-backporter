@@ -1,0 +1,16 @@
+ReSkate dependency graph
+========================
+Target: items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001
+Root: ebx:d51563b1-271e-4bb2-b426-0ffe90748553
+Max EBX recursion depth: 5
+Nodes: 94
+  chunk: 15
+  ebx: 66
+  resource: 13
+Edges: 98
+  AssetPath: 2
+  EBXImport: 68
+  MeshGeometryChunk: 6
+  ResourceReference: 13
+  TexturePixelChunk: 9
+Unresolved/non-present nodes: 0
