@@ -55,7 +55,7 @@ The existing Rust project already includes:
 - Resource, MeshSet, and texture inspection.
 - FBMOD generation and donor asset probing.
 - JSON, DOT, and text reporting.
-- Source item-collection discovery and a generated ReSkate collection-registration patch.
+- Source item-collection discovery and an editable ReSkate Studio FBPROJECT writer that packages the source dependency graph with the modified collection.
 
 ## Important design principles
 
@@ -81,12 +81,13 @@ The command writes:
 - `source_graph.json/.dot` and `source_graph_summary.txt`: the source cosmetic's dependency graph.
 - `donor_graph.json/.dot` and `donor_graph_summary.txt`: the ReSkate donor's dependency graph.
 - `backport_comparison.json` and `backport_comparison.txt`: source dependencies and the ReSkate matches or missing references found so far.
-- `item_collection_registration.json` and `item_collection_registration.txt`: the source collection membership, the matched ReSkate collection, the copied import GUIDs, and the resulting import-table index.
-- `item_collection_imports.txt`: the complete ReSkate collection import table after registration, including each entry's asset path, class GUID, and file GUID.
-- `item_collection_registration.fbmod`: a standalone EBX override for the ReSkate item collection.
+- `<cosmetic-name>.fbproject`: an editable ReSkate Studio project containing the source cosmetic dependency graph and the modified ReSkate item collection.
+- `item_collection_registration.json` and `item_collection_registration.txt`: the source collection membership, matched ReSkate collection, copied file/class GUIDs, appended array index, and project path.
 
-For registration, the tool scans source EBXs for an `Items` array that references the selected cosmetic. It takes the source collection's external-reference class GUID and the cosmetic's file GUID, finds the corresponding ReSkate collection by exact path (or a unique same-basename/root-type match), appends the import and external pointer, and writes the modified collection as an FBMOD. Existing array entries and their order are preserved. If the collection or its counterpart is ambiguous, or the array does not have the expected direct external-pointer layout, the tool reports the reason and does not guess.
+For registration, the tool scans source EBXs for an `Items` array that references the selected cosmetic. It takes the source collection's external-reference class GUID and the cosmetic's file GUID, finds the corresponding ReSkate collection by exact path (or a unique same-basename/root-type match), appends the import and external pointer, and includes the modified collection in the project. Existing array entries and their order are preserved. If the collection or its counterpart is ambiguous, or the array does not have the expected pointer layout, project generation stops rather than guessing.
 
-The generated FBMOD contains only the item-collection EBX override. It does not yet include the cosmetic or its missing dependencies, so it is a registration component for the eventual combined backport, not a complete playable cosmetic mod. The EBX and FBMOD payloads are read back and checked after writing.
+The FBPROJECT writer uses ReSkate Studio's `RSPROJT1` version-2 format. It packages EBX, RES, and chunk payloads reachable from the source cosmetic's dependency graph, with bundle associations and resource/chunk metadata, plus the modified ReSkate item collection. Dependencies that already have an exact ReSkate identifier are marked as replacements; otherwise they are marked as added assets. Unresolved or unreadable source dependency nodes, or a graph traversal limit, prevent project generation. Open the resulting `.fbproject` in ReSkate Studio, add it to the builder, and compile it there.
+
+This is the first end-to-end project packaging pass. It does not yet perform format-aware equivalence checks or remap source references to alternate ReSkate GUIDs. Those cases remain explicit backporting work rather than being silently treated as equivalent.
 
 Exact EBX paths and identifiers are used for direct dependency matches. Same-name resource matches and donor MeshSet structural signatures are reported as leads, not confirmed replacements. EBX field-level and resource/chunk payload equivalence checks remain future work.
