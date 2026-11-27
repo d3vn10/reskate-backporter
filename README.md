@@ -55,7 +55,7 @@ The existing Rust project already includes:
 - Resource, MeshSet, and texture inspection.
 - FBMOD generation and donor asset probing.
 - JSON, DOT, and text reporting.
-- Source item-collection discovery and an editable ReSkate Studio FBPROJECT writer that packages the source dependency graph with the modified collection.
+- Source item-collection discovery and an editable ReSkate Studio FBPROJECT writer that packages the source dependency graph with the modified `0.32.0` ReSkate item collection.
 
 ## Important design principles
 
@@ -81,10 +81,10 @@ The command writes:
 - `source_graph.json/.dot` and `source_graph_summary.txt`: the source cosmetic's dependency graph.
 - `donor_graph.json/.dot` and `donor_graph_summary.txt`: the ReSkate donor's dependency graph.
 - `backport_comparison.json` and `backport_comparison.txt`: source dependencies and the ReSkate matches or missing references found so far.
-- `<cosmetic-name>.fbproject`: an editable ReSkate Studio project containing the source cosmetic dependency graph and the modified ReSkate item collection.
+- `<cosmetic-name>.fbproject`: an editable ReSkate Studio project containing the source cosmetic dependency graph and the modified `items/_seasons/0.32.0/ownables/0.32.0_itemcollection` asset.
 - `item_collection_registration.json` and `item_collection_registration.txt`: the source collection membership, matched ReSkate collection, copied file/class GUIDs, appended array index, and project path.
 
-For registration, the tool scans source EBXs for an `Items` array that references the selected cosmetic. It takes the source collection's external-reference class GUID and the cosmetic's file GUID, finds the corresponding ReSkate collection by exact path (or a unique same-basename/root-type match), appends the import and external pointer, and includes the modified collection in the project. Existing array entries and their order are preserved. If the collection or its counterpart is ambiguous, or the array does not have the expected pointer layout, project generation stops rather than guessing.
+For registration, the tool scans source EBXs for an `Items` array that references the selected cosmetic and reads the item's external-reference class GUID. It then loads ReSkate's fixed `items/_seasons/0.32.0/ownables/0.32.0_itemcollection` asset, appends the new import and external pointer to the end of its `Items` array, and includes the modified collection in the project. The source game's seasonal collection and the donor cosmetic's collection are not used as targets. Existing ReSkate entries and their order are preserved. If the required collection is missing, duplicated, or does not have the expected pointer layout, project generation stops rather than guessing.
 
 The FBPROJECT writer uses ReSkate Studio's `RSPROJT1` version-2 format. It packages EBX, RES, and chunk payloads reachable from the source cosmetic's dependency graph, with bundle associations and resource/chunk metadata. Geometry `AssetTypeId=2` paths are resolved to MeshSet resources, and chunks that exist only in TOC chunk tables are indexed and packaged too. The project also contains the modified ReSkate item collection. For appearance presets, it also merges only the required preset registrations into ReSkate's `cas_main_bundlereftable`, preserving the ReSkate table's existing registrations. The source and ReSkate bundle lists must match for this merge to be considered safe. Dependencies that already have an exact ReSkate identifier are marked as replacements; otherwise they are marked as added assets. Unresolved or unreadable source dependency nodes, unsupported bundle-table layouts, or a graph traversal limit prevent project generation. Open the resulting `.fbproject` in ReSkate Studio, add it to the builder, and compile it there.
 
