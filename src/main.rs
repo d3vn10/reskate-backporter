@@ -2726,6 +2726,29 @@ fn normalize_bundle_name(value: &str) -> String {
     value.replace('\\', "/").trim_matches('/').to_ascii_lowercase()
 }
 
+fn append_bundle_ref_path(
+    pool: &mut Vec<u8>,
+    base_pool: usize,
+    base_bundles: usize,
+    path: &str,
+) -> Result<u32, Box<dyn Error>> {
+    let length = path.len();
+    if length == 0 || length > 255 {
+        return Err(format!("Bundle-reference path cannot be represented: {path}").into());
+    }
+    let offset = base_bundles + pool.len() - base_pool;
+    if offset > 0x7f_ffff {
+        return Err("Bundle-reference path pool is full.".into());
+    }
+    let token = u32::try_from(offset)? | 0x80_0000 | (u32::try_from(length)? << 24);
+    let growth = (4 + length + 15) & !15;
+    let descriptor_at = pool.len();
+    pool.resize(descriptor_at + growth, 0);
+    table_put_u32(pool, descriptor_at, u32::MAX)?;
+    pool[descriptor_at + 4..descriptor_at + 4 + length].copy_from_slice(path.as_bytes());
+    Ok(token)
+}
+
 fn merge_bundle_ref_table(
     base_data: &[u8],
     base_meta: &[u8],
@@ -2736,8 +2759,9 @@ fn merge_bundle_ref_table(
     let base = parse_bundle_ref_table(base_data, base_meta)?;
     let source = parse_bundle_ref_table(source_data, source_meta)?;
 
-    // Build a name-based translation because source and ReSkate bundle indices are
-    // installation-specific. Never copy a source index directly into ReSkate's table.
+    // ReSkate and the source installation can have different bundle indices.
+    // Reuse matching ReSkate bundles, but append source bundle names that are
+    // needed by copied appearance presets and do not exist in ReSkate yet.
     let mut reskate_bundle_indices = BTreeMap::new();
     for (index, name) in base.bundle_names.iter().enumerate() {
         if name.is_empty() { continue; } // Reserved null bundle slot at index 0.
@@ -2749,11 +2773,16 @@ fn merge_bundle_ref_table(
         }
     }
 
+    let mut bundle_names = base.bundle_names.clone();
+    let mut bundle_bytes = base.bundle_bytes.clone();
+    let mut bundle_count = u32::try_from(bundle_names.len())?;
     let mut rows = base.rows.clone();
     let mut hashes: BTreeSet<u64> = rows.iter().map(|row| row.hash).collect();
     let mut pool = Vec::new();
     let mut added = 0usize;
     let mut unique_required = BTreeSet::new();
+    let mut expected_assignments = BTreeMap::new();
+
     for path in required_presets {
         if !unique_required.insert(path.clone()) { continue; }
         let source_index = *source.presets.get(path)
@@ -2762,10 +2791,28 @@ fn merge_bundle_ref_table(
             .ok_or_else(|| format!(
                 "Source preset {path} refers to invalid bundle index {source_index}."
             ))?;
-        let target_bundle = *reskate_bundle_indices.get(&normalize_bundle_name(source_bundle_name))
-            .ok_or_else(|| format!(
-                "No ReSkate bundle matches source bundle {source_bundle_name} assigned to appearance preset {path}."
-            ))?;
+        if source_bundle_name.is_empty() {
+            return Err(format!("Source preset {path} is assigned to the null bundle.").into());
+        }
+
+        let bundle_key = normalize_bundle_name(source_bundle_name);
+        let target_bundle = if let Some(index) = reskate_bundle_indices.get(&bundle_key) {
+            *index
+        } else {
+            // The source bundle belongs to the cosmetic being copied. It is
+            // expected not to exist in ReSkate, so add its path to the pool and
+            // append a bundle entry rather than failing the backport.
+            let token = append_bundle_ref_path(&mut pool, base.pool, base.bundles, source_bundle_name)?;
+            bundle_bytes.extend_from_slice(&token.to_le_bytes());
+            bundle_bytes.extend_from_slice(&0u32.to_le_bytes());
+            let index = bundle_count;
+            bundle_count = bundle_count.checked_add(1)
+                .ok_or("Bundle-reference bundle count overflow")?;
+            bundle_names.push(source_bundle_name.clone());
+            reskate_bundle_indices.insert(bundle_key, index);
+            index
+        };
+        expected_assignments.insert(path.clone(), target_bundle);
 
         if base.presets.get(path).is_some_and(|existing| *existing == target_bundle) { continue; }
         if base.presets.contains_key(path) {
@@ -2782,20 +2829,7 @@ fn merge_bundle_ref_table(
         let leaf = path.rsplit('/').next().unwrap_or(path);
         let leaf_hash = bundle_ref_hash(leaf);
         let add_leaf = full_hash != leaf_hash && !hashes.contains(&leaf_hash);
-        let length = path.len();
-        if length == 0 || length > 255 {
-            return Err(format!("Appearance preset path cannot be represented in the bundle-reference table: {path}").into());
-        }
-        let offset = base.bundles + pool.len() - base.pool;
-        if offset > 0x7f_ffff {
-            return Err("Bundle-reference path pool is full.".into());
-        }
-        let token = u32::try_from(offset)? | 0x80_0000 | (u32::try_from(length)? << 24);
-        let growth = (4 + length + 15) & !15;
-        let descriptor_at = pool.len();
-        pool.resize(descriptor_at + growth, 0);
-        table_put_u32(&mut pool, descriptor_at, u32::MAX)?;
-        pool[descriptor_at + 4..descriptor_at + 4 + length].copy_from_slice(path.as_bytes());
+        let token = append_bundle_ref_path(&mut pool, base.pool, base.bundles, path)?;
         rows.push(BundleRefRow { hash: full_hash, bundle: target_bundle, token });
         hashes.insert(full_hash);
         if add_leaf {
@@ -2805,17 +2839,17 @@ fn merge_bundle_ref_table(
         added += 1;
     }
 
-    if added == 0 {
+    if added == 0 && bundle_count == u32::try_from(base.bundle_names.len())? {
         return Ok((base_data.to_vec(), base_meta.to_vec(), 0));
     }
     rows.sort_by_key(|row| row.hash);
     let new_bundles = base.bundles + pool.len();
-    let new_lookups = new_bundles + base.bundle_bytes.len();
+    let new_lookups = new_bundles + bundle_bytes.len();
     let new_payload = new_lookups + rows.len() * 16;
     let mut output = vec![0u8; new_payload + 20];
     output[..base.bundles].copy_from_slice(&base_data[..base.bundles]);
     output[base.bundles..new_bundles].copy_from_slice(&pool);
-    output[new_bundles..new_lookups].copy_from_slice(&base.bundle_bytes);
+    output[new_bundles..new_lookups].copy_from_slice(&bundle_bytes);
     for (index, row) in rows.iter().enumerate() {
         let at = new_lookups + index * 16;
         table_put_u64(&mut output, at, row.hash)?;
@@ -2826,24 +2860,15 @@ fn merge_bundle_ref_table(
     table_put_u64(&mut output, 8, u64::try_from(new_lookups)?)?;
     table_put_u64(&mut output, 24, u64::try_from(new_bundles)?)?;
     table_put_u32(&mut output, 72, u32::try_from(rows.len())?)?;
-    if output.len() > 8 * 1024 * 1024 || rows.len() > 200_000 {
-        return Err("Merged bundle-reference table exceeds the supported size or row limit.".into());
+    table_put_u32(&mut output, 76, bundle_count)?;
+    if output.len() > 8 * 1024 * 1024 || rows.len() > 200_000 || bundle_count > 100_000 {
+        return Err("Merged bundle-reference table exceeds the supported size or count limits.".into());
     }
     let mut output_meta = base_meta.to_vec();
     table_put_u32(&mut output_meta, 0, u32::try_from(new_payload)?)?;
     let verified = parse_bundle_ref_table(&output, &output_meta)?;
-    for path in &unique_required {
-        let expected = if let Some(existing) = base.presets.get(path) {
-            *existing
-        } else {
-            let source_index = *source.presets.get(path)
-                .ok_or_else(|| format!("Source bundle-reference table has no registration for appearance preset {path}"))?;
-            let source_name = source.bundle_names.get(source_index as usize)
-                .ok_or_else(|| format!("Source preset {path} refers to invalid bundle index {source_index}"))?;
-            *reskate_bundle_indices.get(&normalize_bundle_name(source_name))
-                .ok_or_else(|| format!("No ReSkate bundle matches source bundle {source_name} assigned to appearance preset {path}"))?
-        };
-        if verified.presets.get(path) != Some(&expected) {
+    for (path, expected) in &expected_assignments {
+        if verified.presets.get(path) != Some(expected) {
             return Err(format!("Merged bundle-reference table has an incorrect bundle assignment for preset {path}.").into());
         }
     }
