@@ -1920,10 +1920,15 @@ fn compare_source_graph(
         match node.kind.as_str() {
             "ebx" => {
                 if let Some(path) = node.path.as_deref() {
-                    if let Some(locations) = reskate_index.by_name.get(&path.to_ascii_lowercase()) {
-                        let mut root_types = BTreeSet::new();
+                    let exact = reskate_index.by_name.get(&path.to_ascii_lowercase());
+                    let basename = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+                    let candidates = exact.cloned().or_else(|| reskate_index.by_basename.get(&basename).cloned());
+
+                    if let Some(locations) = candidates {
+                        let mut matching: BTreeMap<[u8; 16], (LocatedAsset, String)> = BTreeMap::new();
+                        let mut other_root_types = BTreeSet::new();
                         let mut unreadable = 0usize;
-                        for location in locations {
+                        for location in &locations {
                             let Ok(size) = usize::try_from(location.entry.size) else {
                                 unreadable += 1;
                                 continue;
@@ -1933,26 +1938,51 @@ fn compare_source_graph(
                                 continue;
                             };
                             match ebx::read(&bytes) {
-                                Ok(document) => { root_types.insert(document.root_type); }
+                                Ok(document) if document.root_type == node.root_type.as_deref().unwrap_or("") => {
+                                    matching.entry(document.file_guid).or_insert((location.clone(), document.root_type));
+                                }
+                                Ok(document) => {
+                                    other_root_types.insert(document.root_type);
+                                }
                                 Err(_) => unreadable += 1,
                             }
                         }
-                        comparison.reskate_matches = format_graph_locations(locations);
-                        if root_types.contains(node.root_type.as_deref().unwrap_or("")) {
-                            comparison.status = "exact_path_and_root_type_match_needs_field_comparison".to_owned();
-                            comparison.notes.push("The same EBX path and root type exist in ReSkate. Full field-level equivalence has not yet been checked.".to_owned());
-                        } else if !root_types.is_empty() {
-                            comparison.status = "exact_path_exists_with_different_root_type".to_owned();
-                            comparison.notes.push(format!("ReSkate root type(s): {}", root_types.into_iter().collect::<Vec<_>>().join(", ")));
+
+                        if matching.len() == 1 {
+                            let (location, root_type) = matching.values().next().unwrap();
+                            comparison.reskate_matches = vec![format!(
+                                "{} [root_type={}, file_guid={}]",
+                                location.entry.name,
+                                root_type,
+                                guid_text(matching.keys().next().unwrap())
+                            )];
+                            comparison.status = if exact.is_some() {
+                                "exact_path_and_root_type_match_needs_field_comparison".to_owned()
+                            } else {
+                                "same_filename_and_root_type_match_needs_field_comparison".to_owned()
+                            };
+                            comparison.notes.push("Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.".to_owned());
+                        } else if matching.len() > 1 {
+                            comparison.status = "ambiguous_reskate_ebx_filename_and_type".to_owned();
+                            comparison.notes.push(format!(
+                                "{} distinct ReSkate EBX documents matched this name and root type; refusing to choose one.",
+                                matching.len()
+                            ));
+                        } else if !other_root_types.is_empty() {
+                            comparison.status = "reskate_ebx_name_found_with_different_root_type".to_owned();
+                            comparison.notes.push(format!(
+                                "ReSkate has this EBX name, but its root type(s) differ: {}",
+                                other_root_types.into_iter().collect::<Vec<_>>().join(", ")
+                            ));
                         } else {
-                            comparison.status = "exact_path_exists_but_is_unreadable".to_owned();
+                            comparison.status = "exact_or_filename_match_unreadable".to_owned();
                         }
                         if unreadable > 0 {
                             comparison.notes.push(format!("{unreadable} matching ReSkate EBX location(s) could not be decoded."));
                         }
                     } else {
-                        comparison.status = "missing_from_reskate_exact_path".to_owned();
-                        comparison.notes.push("No EBX with this exact full asset path exists in the ReSkate index.".to_owned());
+                        comparison.status = "missing_from_reskate_exact_path_and_filename".to_owned();
+                        comparison.notes.push("No EBX with this exact path or filename exists in the ReSkate index.".to_owned());
                     }
                 } else {
                     comparison.status = "ebx_without_resolved_path".to_owned();
