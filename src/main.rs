@@ -2663,6 +2663,21 @@ fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView
     for index in 0..usize::try_from(bundle_count)? {
         let at = bundles + index * 8;
         let token = table_u32(data, at)?;
+        let reserved = table_u32(data, at + 4)?;
+
+        // Skate's BundleRefTable starts its bundle array with a null entry.
+        // Both DWORDs are 0xFFFFFFFF, and lookup rows never reference index 0.
+        // Keep the empty slot so all subsequent bundle indices remain aligned.
+        if index == 0 && token == u32::MAX && reserved == u32::MAX {
+            bundle_names.push(String::new());
+            continue;
+        }
+        if token == u32::MAX {
+            return Err(format!(
+                "Bundle-reference table has an unexpected empty bundle token at index {index}."
+            ).into());
+        }
+
         let name = bundle_ref_text(data, pool, bundles, token, 0)?;
         if name.is_empty() {
             return Err(format!("Bundle-reference table contains an empty bundle name at index {index}.").into());
@@ -2725,6 +2740,7 @@ fn merge_bundle_ref_table(
     // installation-specific. Never copy a source index directly into ReSkate's table.
     let mut reskate_bundle_indices = BTreeMap::new();
     for (index, name) in base.bundle_names.iter().enumerate() {
+        if name.is_empty() { continue; } // Reserved null bundle slot at index 0.
         let key = normalize_bundle_name(name);
         if let Some(previous) = reskate_bundle_indices.insert(key.clone(), index as u32) {
             return Err(format!(
