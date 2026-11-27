@@ -2973,7 +2973,7 @@ struct ItemCollectionRegistration {
     item_path: String,
     item_file_guid: String,
     item_class_guid: String,
-    import_index: usize,
+    array_index: usize,
     appended: bool,
     output_project: String,
 }
@@ -3129,13 +3129,13 @@ fn append_item_to_collection(
         return Err("The item collection's Items field is not an array.".into());
     };
 
-    let already_registered = items.iter().any(|item| {
+    let existing_position = items.iter().position(|item| {
         let mut indices = Vec::new();
         collect_external_indices(item, &mut indices);
         indices.into_iter().any(|index| index == import_index)
     });
-    if already_registered {
-        return Ok((import_index, false));
+    if let Some(array_index) = existing_position {
+        return Ok((import_index, array_index, false));
     }
 
     // The collection stores its entries as external EBX pointers. Preserve the array's
@@ -3143,8 +3143,9 @@ fn append_item_to_collection(
     if items.iter().any(|item| !matches!(item, Value::Pointer(_))) {
         return Err("The Items array is not a direct array of external EBX pointers; refusing to alter an unknown element layout.".into());
     }
+    let array_index = items.len();
     items.push(Value::Pointer(Pointer::External(import_index)));
-    Ok((import_index, true))
+    Ok((import_index, array_index, true))
 }
 
 fn register_source_item_in_reskate_collection(
@@ -3183,7 +3184,7 @@ fn register_source_item_in_reskate_collection(
         ).into());
     }
 
-    let (import_index, appended) = append_item_to_collection(
+    let (import_index, array_index, appended) = append_item_to_collection(
         &mut reskate_collection,
         target_items[0],
         source_item.document.file_guid,
@@ -3220,7 +3221,7 @@ fn register_source_item_in_reskate_collection(
         item_path: source_item.entry.name.clone(),
         item_file_guid: guid_text(&source_item.document.file_guid),
         item_class_guid: guid_text(&source_import.class_guid),
-        import_index,
+        array_index,
         appended,
         output_project: String::new(),
     };
@@ -3323,7 +3324,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let _ = writeln!(registration_summary, "Item: {}", registration.item_path);
     let _ = writeln!(registration_summary, "File GUID: {}", registration.item_file_guid);
     let _ = writeln!(registration_summary, "Class GUID: {}", registration.item_class_guid);
-    let _ = writeln!(registration_summary, "Import index: {}", registration.import_index);
+    let _ = writeln!(registration_summary, "Items array index: {}", registration.array_index);
     let _ = writeln!(registration_summary, "Appended new array entry: {}", registration.appended);
     let _ = writeln!(registration_summary, "FBPROJECT: {}", registration.output_project);
     let _ = writeln!(registration_summary, "Project assets: {}", project_assets.len());
