@@ -1364,7 +1364,7 @@ impl GraphBuilder<'_, '_> {
         let paths = extract_asset_paths(&pending.document);
         for (path_index, path) in paths.iter().enumerate() {
             let child_depth = pending.depth.saturating_add(1);
-            let exact_path = path.asset_name.replace('\\\\', "/").to_ascii_lowercase();
+            let exact_path = path.asset_name.replace('\\', "/").to_ascii_lowercase();
             let Some(locations) = self.index.by_name.get(&exact_path).cloned() else {
                 let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
                 self.unresolved_node(
