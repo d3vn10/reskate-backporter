@@ -2045,42 +2045,62 @@ fn compare_source_graph(
                     Vec::new()
                 };
 
-                let mut matches: Vec<(LocatedAsset, Document)> = Vec::new();
+                let mut all_matches: BTreeMap<[u8; 16], (LocatedAsset, Document)> = BTreeMap::new();
                 for location in &candidates {
                     let Ok(size) = usize::try_from(location.entry.size) else { continue };
                     let Ok(bytes) = reskate_source.payload(location.entry.file, size) else { continue };
                     let Ok(document) = ebx::read(&bytes) else { continue };
-                    if expected_type.is_none_or(|expected| document.root_type == expected) {
-                        matches.push((location.clone(), document));
-                    }
+                    all_matches.entry(document.file_guid).or_insert((location.clone(), document));
                 }
-                let unique: BTreeMap<[u8; 16], (LocatedAsset, Document)> = matches
-                    .into_iter()
-                    .map(|(location, document)| (document.file_guid, (location, document)))
+                let typed_matches: Vec<([u8; 16], (LocatedAsset, Document))> = all_matches
+                    .iter()
+                    .filter(|(_, (_, document))| expected_type.is_none_or(|expected| document.root_type == expected))
+                    .map(|(guid, value)| (*guid, value.clone()))
                     .collect();
-                if unique.len() == 1 {
-                    let (location, document) = unique.values().next().unwrap();
+
+                let (selected, type_verified) = if typed_matches.len() == 1 {
+                    (Some(typed_matches[0].1.clone()), true)
+                } else if typed_matches.is_empty() && all_matches.len() == 1 {
+                    // Keep a unique exact filename/path result visible even if the current
+                    // AssetTypeId mapping does not recognize its root type. Do not silently
+                    // discard a real base asset; explicitly mark the type mismatch for review.
+                    (all_matches.values().next().cloned(), false)
+                } else {
+                    (None, false)
+                };
+
+                if let Some((location, document)) = selected {
                     comparison.reskate_matches = vec![format!(
                         "{} [root_type={}, file_guid={}]",
                         location.entry.name,
                         document.root_type,
                         guid_text(&document.file_guid)
                     )];
-                    comparison.status = if exact.is_some() {
+                    comparison.status = if !type_verified {
+                        "asset_path_found_in_reskate_root_type_unverified".to_owned()
+                    } else if exact.is_some() {
                         "asset_path_found_in_reskate_exact_path".to_owned()
                     } else {
                         "asset_path_found_in_reskate_unique_filename_and_type".to_owned()
                     };
-                    comparison.notes.push("Resolved the source AssetPath directly against ReSkate. This is the referenced base EBX, not a list of cosmetics that may use it.".to_owned());
-                } else if unique.len() > 1 {
+                    if type_verified {
+                        comparison.notes.push("Resolved the source AssetPath directly against ReSkate. This is the referenced base EBX, not a list of cosmetics that may use it.".to_owned());
+                    } else {
+                        comparison.notes.push(format!(
+                            "A unique ReSkate EBX matched the path/filename, but its root type ({}) did not match the expected type ({}). Kept it visible for review instead of silently dropping the dependency.",
+                            document.root_type,
+                            expected_type.unwrap_or("<unspecified>")
+                        ));
+                    }
+                } else if all_matches.len() > 1 {
                     comparison.status = "asset_path_ambiguous_in_reskate".to_owned();
                     comparison.notes.push(format!(
-                        "{} distinct ReSkate EBX documents matched this AssetPath after root-type filtering; refusing to select one.",
-                        unique.len()
+                        "{} distinct ReSkate EBX documents matched this AssetPath; refusing to select one.",
+                        all_matches.len()
                     ));
                 } else {
                     comparison.status = "asset_path_missing_from_reskate".to_owned();
-                    comparison.notes.push("The unresolved source AssetPath was also not found in ReSkate by exact path or unique filename/root type.".to_owned());
+                    comparison.notes.push("The unresolved source AssetPath was also not found in ReSkate by exact path or filename.".to_owned());
                 }
             }
             _ => {
