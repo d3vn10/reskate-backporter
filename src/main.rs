@@ -3056,46 +3056,34 @@ fn find_source_item_collections(
     Ok(found)
 }
 
-fn load_collection_counterpart(
-    source_collection: &LocatedAsset,
-    source_document: &Document,
+const RESKATE_ITEM_COLLECTION: &str =
+    "items/_seasons/0.32.0/ownables/0.32.0_itemcollection";
+
+fn load_reskate_item_collection(
     reskate_source: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
 ) -> Result<(LocatedAsset, Document), Box<dyn Error>> {
-    let exact = load_target_candidates(reskate_source, reskate_index, &source_collection.entry.name)?;
-    let mut exact_by_guid = BTreeMap::new();
-    for found in exact {
-        if found.document.root_type == source_document.root_type {
-            exact_by_guid.entry(found.document.file_guid)
+    let candidates = load_target_candidates(
+        reskate_source,
+        reskate_index,
+        RESKATE_ITEM_COLLECTION,
+    )?;
+    let mut by_guid = BTreeMap::new();
+    for found in candidates {
+        if found.document.root_type == "DelMarItemCollectionAsset" {
+            by_guid.entry(found.document.file_guid)
                 .or_insert((LocatedAsset { entry: found.entry }, found.document));
         }
     }
-    let mut candidates: Vec<(LocatedAsset, Document)> = exact_by_guid.into_values().collect();
 
-    if candidates.is_empty() {
-        let basename = source_collection.entry.name.rsplit('/').next().unwrap_or(&source_collection.entry.name).to_ascii_lowercase();
-        if let Some(locations) = reskate_index.by_basename.get(&basename) {
-            let mut seen = BTreeSet::new();
-            for location in locations {
-                let size = usize::try_from(location.entry.size)?;
-                let Ok(bytes) = reskate_source.payload(location.entry.file, size) else { continue };
-                let Ok(document) = ebx::read(&bytes) else { continue };
-                if document.root_type == source_document.root_type && seen.insert(document.file_guid) {
-                    candidates.push((LocatedAsset { entry: location.entry.clone() }, document));
-                }
-            }
-        }
-    }
-
-    match candidates.len() {
-        1 => Ok(candidates.remove(0)),
-        0 => Err(format!(
-            "Could not find a ReSkate counterpart for item collection {} (root type {}).",
-            source_collection.entry.name, source_document.root_type
+    match by_guid.into_values().collect::<Vec<_>>().as_mut_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err(format!(
+            "Could not find the required ReSkate item collection {RESKATE_ITEM_COLLECTION} (root type DelMarItemCollectionAsset)."
         ).into()),
-        count => Err(format!(
-            "Item collection counterpart is ambiguous: {count} ReSkate EBXs match {} and root type {}.",
-            source_collection.entry.name, source_document.root_type
+        candidates => Err(format!(
+            "The ReSkate item collection {RESKATE_ITEM_COLLECTION} resolved to {} distinct EBX assets; refusing to choose.",
+            candidates.len()
         ).into()),
     }
 }
@@ -3181,9 +3169,10 @@ fn register_source_item_in_reskate_collection(
             source_item.entry.name
         ).into());
     }
-    let (reskate_location, mut reskate_collection) = load_collection_counterpart(
-        &source_location, &source_collection, reskate, reskate_index,
-    )?;
+    // Every backported cosmetic is registered in the current ReSkate collection.
+    // The source game's seasonal collection is only used to recover the item's class GUID.
+    let (reskate_location, mut reskate_collection) =
+        load_reskate_item_collection(reskate, reskate_index)?;
     let target_items = items_array_instance_indices(&reskate_collection);
     if target_items.len() != 1 {
         return Err(format!(
