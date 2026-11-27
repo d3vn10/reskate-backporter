@@ -21,7 +21,7 @@ use frostbite_formats::{
 };
 use primase_foundations::compress::oodle::{Oodle, Version};
 use serde::Serialize;
-use primase_reskate::write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE};
+use primase_reskate::write::quickdrop::{GAME_VERSION, PROFILE};
 
 const DEFAULT_ITEM: &str = "items/cust_tops/own_topshirt_dickies_croptightbaseball_00002";
 const MAX_UNREAD_IN_REPORT: usize = 25;
@@ -2222,12 +2222,6 @@ fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<
     Ok(())
 }
 
-fn unique_bundles(locations: &[GraphLocation]) -> Vec<String> {
-    let mut result = BTreeSet::new();
-    for location in locations { result.insert(location.bundle.clone()); }
-    result.into_iter().collect()
-}
-
 fn outgoing_links(graph: &DependencyGraph, node_id: &str) -> Vec<String> {
     let mut links = BTreeSet::new();
     for edge in graph.edges.iter().filter(|edge| edge.from == node_id) {
@@ -2375,7 +2369,6 @@ struct BundleRefRow {
 struct BundleRefTableView {
     pool: usize,
     bundles: usize,
-    lookups: usize,
     payload: usize,
     bundle_bytes: Vec<u8>,
     rows: Vec<BundleRefRow>,
@@ -2491,7 +2484,6 @@ fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView
     Ok(BundleRefTableView {
         pool,
         bundles,
-        lookups,
         payload,
         bundle_bytes: data[bundles..lookups].to_vec(),
         rows,
@@ -2590,7 +2582,6 @@ fn merge_bundle_ref_table(
     table_put_u32(&mut output, 72, u32::try_from(rows.len())?)?;
     let mut output_meta = base_meta.to_vec();
     table_put_u32(&mut output_meta, 0, u32::try_from(new_payload)?)?;
-    let _ = base.lookups;
     Ok((output, output_meta, added))
 }
 
@@ -2636,7 +2627,7 @@ fn build_bundle_ref_table_project_asset(
     presets.dedup();
     if presets.is_empty() { return Ok(None); }
 
-    let (source_location, source_data, source_meta) = find_bundle_ref_table_resource(source, source_index)?;
+    let (_source_location, source_data, source_meta) = find_bundle_ref_table_resource(source, source_index)?;
     let (reskate_location, reskate_data, reskate_meta) = find_bundle_ref_table_resource(reskate, reskate_index)?;
     let (merged_data, merged_meta, added) = merge_bundle_ref_table(
         &reskate_data, &reskate_meta, &source_data, &source_meta, &presets,
@@ -2644,7 +2635,6 @@ fn build_bundle_ref_table_project_asset(
     let rid = reskate_location.entry.resource_id.ok_or("ReSkate bundle-reference table has no resource ID")?;
     let bundles: Vec<String> = reskate_index.by_resource_id.get(&rid).into_iter().flatten()
         .map(|location| location.entry.bundle.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-    let _ = source_location;
     Ok(Some(ProjectAsset {
         kind: 2,
         added: false,
