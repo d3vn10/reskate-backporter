@@ -21,7 +21,7 @@ use frostbite_formats::{
 };
 use primase_foundations::compress::oodle::{Oodle, Version};
 use serde::Serialize;
-use primase_reskate::write::quickdrop::{GAME_VERSION, PROFILE};
+use primase_reskate::write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE};
 
 const DEFAULT_ITEM: &str = "items/cust_tops/own_topshirt_dickies_croptightbaseball_00002";
 const MAX_UNREAD_IN_REPORT: usize = 25;
@@ -1416,7 +1416,7 @@ impl GraphBuilder<'_, '_> {
                     for location in locations {
                         if location.entry.resource_type != Some(MESHSET) { continue; }
                         let name = location.entry.name.to_ascii_lowercase();
-                        if probes.iter().any(|probe| name == *probe) {
+                        if probes.iter().any(|probe| name == probe.as_str()) {
                             exact_match = true;
                             if let Some(rid) = location.entry.resource_id {
                                 candidates.entry(rid).or_insert_with(|| location.clone());
@@ -1433,7 +1433,7 @@ impl GraphBuilder<'_, '_> {
                             if location.entry.resource_type != Some(MESHSET) { continue; }
                             let basename = location.entry.name.rsplit('/').next().unwrap_or(&location.entry.name)
                                 .to_ascii_lowercase();
-                            if basenames.iter().any(|probe| basename == *probe) {
+                            if basenames.iter().any(|probe| basename == probe.as_str()) {
                                 if let Some(rid) = location.entry.resource_id {
                                     candidates.entry(rid).or_insert_with(|| location.clone());
                                 }
