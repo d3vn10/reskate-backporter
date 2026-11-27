@@ -2412,9 +2412,12 @@ fn outgoing_links(graph: &DependencyGraph, node_id: &str) -> Vec<String> {
 fn graph_asset_to_project(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
     graph: &DependencyGraph,
     node: &GraphNode,
+    item_path: &str,
+    donor_item: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let links = outgoing_links(graph, &node.id);
     match node.kind.as_str() {
@@ -2433,6 +2436,41 @@ fn graph_asset_to_project(
             }
             let (_location, data, document) = selected
                 .ok_or_else(|| format!("Could not load source EBX {path} with the GUID recorded in its dependency graph"))?;
+
+            // An EBX that is byte-for-byte identical at the same path is already
+            // supplied by the installed ReSkate game. Keep the cosmetic root
+            // itself in the project so its donor metadata is retained.
+            if !path.eq_ignore_ascii_case(item_path) {
+                if let Some(existing_locations) = reskate_index.by_name.get(&path.to_ascii_lowercase()) {
+                    for existing in existing_locations {
+                        let existing_data = reskate.payload(
+                            existing.entry.file,
+                            usize::try_from(existing.entry.size)?,
+                        )?;
+                        if existing_data == data {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+
+            let references_texture = graph.edges.iter()
+                .filter(|edge| edge.from == node.id)
+                .filter_map(|edge| graph.nodes.iter().find(|target| target.id == edge.to))
+                .any(|target| {
+                    target.kind == "resource"
+                        && target.resource_type.as_deref()
+                            .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                            == Some(TEXTURE)
+                });
+            let user_data = if path.eq_ignore_ascii_case(item_path) {
+                format!("reskate-cosmetic-addition:v1|donor={donor_item}")
+            } else if path.to_ascii_lowercase().ends_with("_ap") || references_texture {
+                "reskate-cosmetic-addition:v1".to_owned()
+            } else {
+                String::new()
+            };
+
             let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
             bundles.sort();
             bundles.dedup();
@@ -2440,7 +2478,7 @@ fn graph_asset_to_project(
                 kind: 1,
                 added: !reskate_index.by_name.contains_key(&path.to_ascii_lowercase()),
                 name: path.to_owned(),
-                user_data: String::new(),
+                user_data,
                 res_type: 0,
                 res_rid: 0,
                 res_meta: Vec::new(),
@@ -2466,8 +2504,19 @@ fn graph_asset_to_project(
             let location = locations.iter().find(|row| row.entry.resource_type == Some(resource_type))
                 .ok_or_else(|| format!("Source resource {rid:#x} has no matching type {resource_type:#x}"))?;
             let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
-            let existing = reskate_index.by_resource_id.get(&rid).is_some_and(|rows|
-                rows.iter().any(|row| row.entry.resource_type == Some(resource_type)));
+            let existing_rows = reskate_index.by_resource_id.get(&rid).cloned().unwrap_or_default();
+            for existing in existing_rows.iter().filter(|row| row.entry.resource_type == Some(resource_type)) {
+                let existing_resource = reskate.resource(&existing.entry.toc, &existing.entry.bundle, rid)?;
+                if existing_resource.bytes == resource.bytes && existing_resource.meta == resource.meta {
+                    return Ok(None);
+                }
+            }
+            let existing = !existing_rows.is_empty();
+            let user_data = if resource_type == TEXTURE {
+                "reskate-cosmetic-texture:v1".to_owned()
+            } else {
+                String::new()
+            };
             let mut bundles: Vec<String> = locations.iter().filter(|row| row.entry.resource_type == Some(resource_type))
                 .map(|row| row.entry.bundle.clone()).collect();
             bundles.sort();
@@ -2476,7 +2525,7 @@ fn graph_asset_to_project(
                 kind: 2,
                 added: !existing,
                 name: resource.name,
-                user_data: String::new(),
+                user_data,
                 res_type: resource.rtype,
                 res_rid: rid,
                 res_meta: resource.meta.to_vec(),
@@ -2502,6 +2551,31 @@ fn graph_asset_to_project(
                 .or_else(|| locations.first())
                 .ok_or_else(|| format!("Source chunk {guid} has no location"))?;
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
+            if let Some(existing_locations) = reskate_index.by_chunk_guid.get(&raw_key) {
+                for existing in existing_locations {
+                    let existing_data = reskate.payload(
+                        existing.entry.file,
+                        usize::try_from(existing.entry.size)?,
+                    )?;
+                    if existing_data == data {
+                        return Ok(None);
+                    }
+                }
+            }
+            let is_texture_chunk = graph.edges.iter()
+                .filter(|edge| edge.to == node.id)
+                .filter_map(|edge| graph.nodes.iter().find(|parent| parent.id == edge.from))
+                .any(|parent| {
+                    parent.kind == "resource"
+                        && parent.resource_type.as_deref()
+                            .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                            == Some(TEXTURE)
+                });
+            let user_data = if is_texture_chunk {
+                "reskate-cosmetic-texture:v1".to_owned()
+            } else {
+                String::new()
+            };
             let (logical_offset, logical_size, first_mip) = if location.entry.index == usize::MAX {
                 (0, u64::try_from(data.len())?, -1)
             } else {
@@ -2534,7 +2608,7 @@ fn graph_asset_to_project(
                 kind: 3,
                 added: !existing,
                 name: guid.to_owned(),
-                user_data: String::new(),
+                user_data,
                 res_type: 0,
                 res_rid: 0,
                 res_meta: Vec::new(),
@@ -3071,7 +3145,7 @@ fn build_bundle_ref_table_project_asset(
         kind: 2,
         added: false,
         name: reskate_location.entry.name,
-        user_data: format!("reskate-backporter:bundle-ref-table-edit:v1|presets={added}"),
+        user_data: "reskate-cosmetic-registration:v1".to_owned(),
         res_type: reskate_location.entry.resource_type.ok_or("ReSkate bundle-reference table has no resource type")?,
         res_rid: rid,
         res_meta: merged_meta,
@@ -3097,6 +3171,7 @@ fn build_project_assets(
     collection_location: &LocatedAsset,
     collection: &Document,
     item_path: &str,
+    donor_item: &str,
 ) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
     let incomplete: Vec<String> = graph.nodes.iter()
         .filter(|node| node.kind == "unresolved_asset_path" || node.status != "present")
@@ -3115,7 +3190,9 @@ fn build_project_assets(
     let mut assets = Vec::new();
     let mut seen = BTreeSet::new();
     for node in &graph.nodes {
-        if let Some(asset) = graph_asset_to_project(source, source_index, reskate_index, graph, node)? {
+        if let Some(asset) = graph_asset_to_project(
+            source, source_index, reskate, reskate_index, graph, node, item_path, donor_item,
+        )? {
             let key = (asset.kind, asset.name.to_ascii_lowercase());
             if seen.insert(key.clone()) {
                 assets.push(asset);
@@ -3158,7 +3235,7 @@ fn build_project_assets(
         kind: 1,
         added: false,
         name: collection_location.entry.name.clone(),
-        user_data: "reskate-backporter:item-collection-registration:v1".to_owned(),
+        user_data: "reskate-cosmetic-registration:v1".to_owned(),
         res_type: 0,
         res_rid: 0,
         res_meta: Vec::new(),
@@ -3184,7 +3261,7 @@ fn build_project_assets(
     if !assets.iter().any(|asset| asset.kind == 1 && asset.name.eq_ignore_ascii_case(item_path)) {
         return Err(format!("The source cosmetic EBX {item_path} was not included in the project dependency graph.").into());
     }
-    if !assets.iter().any(|asset| asset.kind == 1 && asset.user_data == "reskate-backporter:item-collection-registration:v1") {
+    if !assets.iter().any(|asset| asset.kind == 1 && asset.user_data == "reskate-cosmetic-registration:v1") {
         return Err("The modified item collection was not included in the project.".into());
     }
     Ok(assets)
@@ -3535,6 +3612,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &collection_location,
         &collection_document,
         &source_item,
+        &donor_item,
     )?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
     registration.output_project = project_path.display().to_string();
