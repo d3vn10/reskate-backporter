@@ -2188,7 +2188,7 @@ fn find_source_item_collections(
     source: &Source<'_>,
     index: &GlobalAssetIndex,
     item_file_guid: &[u8; 16],
-) -> Result<Vec<(LocatedAsset, Document, usize, usize)>, Box<dyn Error>> {
+) -> Result<Vec<(LocatedAsset, Document, usize)>, Box<dyn Error>> {
     let mut found = Vec::new();
     let mut seen_documents = BTreeSet::new();
 
@@ -2207,6 +2207,7 @@ fn find_source_item_collections(
                 continue;
             }
 
+            let mut matching_imports = BTreeSet::new();
             for instance_index in items_array_instance_indices(&document) {
                 let Some(object) = document.instances.get(instance_index).and_then(|instance| instance.object.as_ref()) else {
                     continue;
@@ -2218,19 +2219,19 @@ fn find_source_item_collections(
                 for item in items {
                     collect_external_indices(item, &mut referenced_imports);
                 }
-                referenced_imports.sort_unstable();
-                referenced_imports.dedup();
-
                 for import_index in referenced_imports {
                     let Some(import) = document.imports.get(import_index) else { continue };
                     if import.file_guid == *item_file_guid {
-                        found.push((
-                            LocatedAsset { entry: location.entry.clone() },
-                            document.clone(),
-                            import_index,
-                        ));
+                        matching_imports.insert(import_index);
                     }
                 }
+            }
+            for import_index in matching_imports {
+                found.push((
+                    LocatedAsset { entry: location.entry.clone() },
+                    document.clone(),
+                    import_index,
+                ));
             }
         }
     }
@@ -2335,7 +2336,6 @@ fn write_item_collection_patch(
     item_file_guid: [u8; 16],
     item_class_guid: [u8; 16],
     import_index: usize,
-    appended: bool,
 ) -> Result<(), Box<dyn Error>> {
     let encoded = ebx::write(collection)?;
     let decoded = ebx::read(&encoded)?;
@@ -2437,7 +2437,6 @@ fn register_source_item_in_reskate_collection(
         source_item.document.file_guid,
         source_import.class_guid,
         import_index,
-        appended,
     )?;
 
     Ok(ItemCollectionRegistration {
