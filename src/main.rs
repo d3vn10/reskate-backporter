@@ -2364,6 +2364,308 @@ fn graph_asset_to_project(
     }
 }
 
+
+#[derive(Clone)]
+struct BundleRefRow {
+    hash: u64,
+    bundle: u32,
+    token: u32,
+}
+
+struct BundleRefTableView {
+    pool: usize,
+    bundles: usize,
+    lookups: usize,
+    payload: usize,
+    bundle_bytes: Vec<u8>,
+    rows: Vec<BundleRefRow>,
+    presets: BTreeMap<String, u32>,
+}
+
+fn table_u32(data: &[u8], at: usize) -> Result<u32, Box<dyn Error>> {
+    let bytes: [u8; 4] = data.get(at..at + 4).ok_or("Truncated bundle-reference table")?.try_into()?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn table_u64(data: &[u8], at: usize) -> Result<u64, Box<dyn Error>> {
+    let bytes: [u8; 8] = data.get(at..at + 8).ok_or("Truncated bundle-reference table")?.try_into()?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn table_put_u32(data: &mut [u8], at: usize, value: u32) -> Result<(), Box<dyn Error>> {
+    data.get_mut(at..at + 4).ok_or("Bundle-reference write is out of bounds")?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn table_put_u64(data: &mut [u8], at: usize, value: u64) -> Result<(), Box<dyn Error>> {
+    data.get_mut(at..at + 8).ok_or("Bundle-reference write is out of bounds")?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn bundle_ref_text(
+    data: &[u8],
+    pool: usize,
+    bundles: usize,
+    token: u32,
+    depth: usize,
+) -> Result<String, Box<dyn Error>> {
+    if token == u32::MAX { return Err("Bundle-reference row has an empty path token".into()); }
+    if depth > 128 { return Err("Bundle-reference path token is cyclic or too deep".into()); }
+    let offset = usize::try_from(token & 0x7f_ffff)?;
+    let at = pool.checked_add(offset).ok_or("Bundle-reference path offset overflow")?;
+    let length = usize::try_from(token >> 24)?;
+    if length == 0 || at > bundles || bundles - at < 8 {
+        return Err("Bundle-reference path descriptor is out of bounds".into());
+    }
+    let parent = table_u32(data, at)?;
+    let fragment = if token & 0x80_0000 != 0 {
+        at + 4
+    } else {
+        pool.checked_add(usize::try_from(table_u32(data, at + 4)?)?)
+            .ok_or("Bundle-reference path fragment offset overflow")?
+    };
+    if fragment < pool || fragment > bundles || bundles - fragment < length {
+        return Err("Bundle-reference path fragment is out of bounds".into());
+    }
+    let mut result = if parent == u32::MAX {
+        String::new()
+    } else {
+        bundle_ref_text(data, pool, bundles, parent, depth + 1)?
+    };
+    let fragment = std::str::from_utf8(&data[fragment..fragment + length])?;
+    if !fragment.bytes().all(|byte| (32..=126).contains(&byte)) {
+        return Err("Bundle-reference path contains non-printable bytes".into());
+    }
+    result.push_str(fragment);
+    Ok(result)
+}
+
+fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView, Box<dyn Error>> {
+    if data.len() < 0x100 || data.len() > 8 * 1024 * 1024 || meta.len() != 16 {
+        return Err("Not a supported bundle-reference table resource.".into());
+    }
+    let payload = data.len() - 20;
+    if usize::try_from(table_u32(meta, 0)?)? != payload
+        || table_u32(meta, 4)? != 20
+        || table_u64(meta, 8)? != 0 {
+        return Err("Bundle-reference table resource metadata does not match its payload.".into());
+    }
+    for index in 0..5 {
+        if table_u32(data, payload + index * 4)? != u32::try_from(index * 8)? {
+            return Err("Bundle-reference table relocation trailer is not supported.".into());
+        }
+    }
+    let pool = usize::try_from(table_u64(data, 16)?)?;
+    let lookups = usize::try_from(table_u64(data, 8)?)?;
+    let bundles = usize::try_from(table_u64(data, 24)?)?;
+    let count = table_u32(data, 72)?;
+    let bundle_count = table_u32(data, 76)?;
+    if pool != 128 || bundles <= pool || lookups <= bundles || bundles % 16 != 0 || lookups % 16 != 0
+        || table_u32(data, 92)? != 1 || count > 200_000 || bundle_count < 2 || bundle_count > 100_000
+        || bundles.checked_add(usize::try_from(bundle_count)? * 8) != Some(lookups)
+        || lookups.checked_add(usize::try_from(count)? * 16) != Some(payload) {
+        return Err("Bundle-reference table layout or counts differ from the supported format.".into());
+    }
+
+    let mut rows = Vec::with_capacity(usize::try_from(count)?);
+    let mut presets = BTreeMap::new();
+    let mut previous_hash = None;
+    for index in 0..usize::try_from(count)? {
+        let at = lookups + index * 16;
+        let row = BundleRefRow {
+            hash: table_u64(data, at)?,
+            bundle: table_u32(data, at + 8)?,
+            token: table_u32(data, at + 12)?,
+        };
+        if previous_hash.is_some_and(|previous| previous >= row.hash) || row.bundle >= bundle_count {
+            return Err("Bundle-reference lookup rows are unsorted or refer to an invalid bundle.".into());
+        }
+        previous_hash = Some(row.hash);
+        let path = bundle_ref_text(data, pool, bundles, row.token, 0)?;
+        presets.entry(path).or_insert(row.bundle);
+        rows.push(row);
+    }
+
+    Ok(BundleRefTableView {
+        pool,
+        bundles,
+        lookups,
+        payload,
+        bundle_bytes: data[bundles..lookups].to_vec(),
+        rows,
+        presets,
+    })
+}
+
+fn bundle_ref_hash(value: &str) -> u64 {
+    value.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        let byte = if byte.is_ascii_uppercase() { byte + 32 } else { byte };
+        hash.wrapping_mul(0x100000001b3) ^ u64::from(byte)
+    })
+}
+
+fn merge_bundle_ref_table(
+    base_data: &[u8],
+    base_meta: &[u8],
+    source_data: &[u8],
+    source_meta: &[u8],
+    required_presets: &[String],
+) -> Result<(Vec<u8>, Vec<u8>, usize), Box<dyn Error>> {
+    let base = parse_bundle_ref_table(base_data, base_meta)?;
+    let source = parse_bundle_ref_table(source_data, source_meta)?;
+    if base.bundle_bytes != source.bundle_bytes {
+        return Err("The source and ReSkate bundle-reference tables have different bundle lists; cannot safely merge preset registrations.".into());
+    }
+    for (path, bundle) in &base.presets {
+        if source.presets.get(path) != Some(bundle) {
+            return Err(format!("The source bundle-reference table moves or drops existing ReSkate preset {path}.").into());
+        }
+    }
+
+    let mut rows = base.rows.clone();
+    let mut hashes: BTreeSet<u64> = rows.iter().map(|row| row.hash).collect();
+    let mut pool = Vec::new();
+    let mut added = 0usize;
+    let mut unique_required = BTreeSet::new();
+    for path in required_presets {
+        if !unique_required.insert(path.clone()) { continue; }
+        let bundle = *source.presets.get(path)
+            .ok_or_else(|| format!("Source bundle-reference table has no registration for appearance preset {path}"))?;
+        if base.presets.get(path).is_some_and(|existing| *existing == bundle) { continue; }
+        if base.presets.contains_key(path) {
+            return Err(format!("ReSkate already registers {path} in a different bundle.").into());
+        }
+        let full_hash = bundle_ref_hash(path);
+        if hashes.contains(&full_hash) {
+            return Err(format!("Bundle-reference hash collision for appearance preset {path}.").into());
+        }
+        let leaf = path.rsplit('/').next().unwrap_or(path);
+        let leaf_hash = bundle_ref_hash(leaf);
+        let add_leaf = full_hash != leaf_hash && !hashes.contains(&leaf_hash);
+        let length = path.len();
+        if length == 0 || length > 255 {
+            return Err(format!("Appearance preset path cannot be represented in the bundle-reference table: {path}").into());
+        }
+        let offset = base.bundles + pool.len() - base.pool;
+        if offset > 0x7f_ffff {
+            return Err("Bundle-reference path pool is full.".into());
+        }
+        let token = u32::try_from(offset)? | 0x80_0000 | (u32::try_from(length)? << 24);
+        let growth = (4 + length + 15) & !15;
+        let descriptor_at = pool.len();
+        pool.resize(descriptor_at + growth, 0);
+        table_put_u32(&mut pool, descriptor_at, u32::MAX)?;
+        pool[descriptor_at + 4..descriptor_at + 4 + length].copy_from_slice(path.as_bytes());
+        rows.push(BundleRefRow { hash: full_hash, bundle, token });
+        hashes.insert(full_hash);
+        if add_leaf {
+            rows.push(BundleRefRow { hash: leaf_hash, bundle, token });
+            hashes.insert(leaf_hash);
+        }
+        added += 1;
+    }
+
+    if added == 0 {
+        return Ok((base_data.to_vec(), base_meta.to_vec(), 0));
+    }
+    rows.sort_by_key(|row| row.hash);
+    let new_bundles = base.bundles + pool.len();
+    let new_lookups = new_bundles + base.bundle_bytes.len();
+    let new_payload = new_lookups + rows.len() * 16;
+    let mut output = vec![0u8; new_payload + 20];
+    output[..base.bundles].copy_from_slice(&base_data[..base.bundles]);
+    output[base.bundles..new_bundles].copy_from_slice(&pool);
+    output[new_bundles..new_lookups].copy_from_slice(&base.bundle_bytes);
+    for (index, row) in rows.iter().enumerate() {
+        let at = new_lookups + index * 16;
+        table_put_u64(&mut output, at, row.hash)?;
+        table_put_u32(&mut output, at + 8, row.bundle)?;
+        table_put_u32(&mut output, at + 12, row.token)?;
+    }
+    output[new_payload..].copy_from_slice(&base_data[base.payload..]);
+    table_put_u64(&mut output, 8, u64::try_from(new_lookups)?)?;
+    table_put_u64(&mut output, 24, u64::try_from(new_bundles)?)?;
+    table_put_u32(&mut output, 72, u32::try_from(rows.len())?)?;
+    let mut output_meta = base_meta.to_vec();
+    table_put_u32(&mut output_meta, 0, u32::try_from(new_payload)?)?;
+    let _ = base.lookups;
+    Ok((output, output_meta, added))
+}
+
+fn find_bundle_ref_table_resource(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+) -> Result<(LocatedAsset, Vec<u8>, [u8; 16]), Box<dyn Error>> {
+    const TABLE_NAME: &str = "characters/customization/configs/cas_main_bundlereftable";
+    const TABLE_TYPE: u32 = 0x428e_c9d4;
+    let mut candidates = BTreeMap::new();
+    for locations in index.by_resource_id.values() {
+        for location in locations {
+            if location.entry.resource_type == Some(TABLE_TYPE)
+                && location.entry.name.eq_ignore_ascii_case(TABLE_NAME) {
+                candidates.entry(location.entry.resource_id.unwrap_or_default())
+                    .or_insert_with(|| location.clone());
+            }
+        }
+    }
+    if candidates.len() != 1 {
+        return Err(format!(
+            "Expected one {TABLE_NAME} BundleRefTableResource, found {}.",
+            candidates.len()
+        ).into());
+    }
+    let (rid, location) = candidates.into_iter().next().unwrap();
+    let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
+    Ok((location, resource.bytes, resource.meta))
+}
+
+fn build_bundle_ref_table_project_asset(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
+) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
+    let mut presets: Vec<String> = graph.nodes.iter()
+        .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
+        .filter_map(|node| node.path.clone())
+        .collect();
+    presets.sort();
+    presets.dedup();
+    if presets.is_empty() { return Ok(None); }
+
+    let (source_location, source_data, source_meta) = find_bundle_ref_table_resource(source, source_index)?;
+    let (reskate_location, reskate_data, reskate_meta) = find_bundle_ref_table_resource(reskate, reskate_index)?;
+    let (merged_data, merged_meta, added) = merge_bundle_ref_table(
+        &reskate_data, &reskate_meta, &source_data, &source_meta, &presets,
+    )?;
+    let rid = reskate_location.entry.resource_id.ok_or("ReSkate bundle-reference table has no resource ID")?;
+    let bundles: Vec<String> = reskate_index.by_resource_id.get(&rid).into_iter().flatten()
+        .map(|location| location.entry.bundle.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let _ = source_location;
+    Ok(Some(ProjectAsset {
+        kind: 2,
+        added: false,
+        name: reskate_location.entry.name,
+        user_data: format!("reskate-backporter:bundle-ref-table-edit:v1|presets={added}"),
+        res_type: reskate_location.entry.resource_type.ok_or("ReSkate bundle-reference table has no resource type")?,
+        res_rid: rid,
+        res_meta: merged_meta,
+        id: [0; 16],
+        bundles,
+        superbundles: Vec::new(),
+        links: presets,
+        range_start: 0,
+        range_end: 0,
+        logical_offset: 0,
+        logical_size: 0,
+        first_mip: -1,
+        data: merged_data,
+    }))
+}
+
 fn build_project_assets(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
