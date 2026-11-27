@@ -1402,6 +1402,87 @@ impl GraphBuilder<'_, '_> {
             let exact_path = path.asset_name.replace('\\', "/").to_ascii_lowercase();
             let expected_type = Self::expected_asset_type(path.asset_type_id.as_deref());
 
+            // AssetTypeId 2 names a geometry asset, which resolves to a MeshSet RES rather
+            // than an EBX. The game commonly omits the "_mesh" suffix from AssetName.
+            if path.asset_type_id.as_deref() == Some("2") {
+                let mut probes = vec![exact_path.clone()];
+                if !exact_path.ends_with("_mesh") {
+                    probes.push(format!("{exact_path}_mesh"));
+                }
+                let has_path = exact_path.contains('/');
+                let mut candidates: BTreeMap<u64, LocatedAsset> = BTreeMap::new();
+                let mut exact_match = false;
+                for locations in self.index.by_resource_id.values() {
+                    for location in locations {
+                        if location.entry.resource_type != Some(MESHSET) { continue; }
+                        let name = location.entry.name.to_ascii_lowercase();
+                        if probes.iter().any(|probe| name == *probe) {
+                            exact_match = true;
+                            if let Some(rid) = location.entry.resource_id {
+                                candidates.entry(rid).or_insert_with(|| location.clone());
+                            }
+                        }
+                    }
+                }
+                if candidates.is_empty() && !has_path {
+                    let basenames: Vec<String> = probes.iter().map(|probe|
+                        probe.rsplit('/').next().unwrap_or(probe).to_owned()
+                    ).collect();
+                    for locations in self.index.by_resource_id.values() {
+                        for location in locations {
+                            if location.entry.resource_type != Some(MESHSET) { continue; }
+                            let basename = location.entry.name.rsplit('/').next().unwrap_or(&location.entry.name)
+                                .to_ascii_lowercase();
+                            if basenames.iter().any(|probe| basename == *probe) {
+                                if let Some(rid) = location.entry.resource_id {
+                                    candidates.entry(rid).or_insert_with(|| location.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if candidates.len() == 1 {
+                    let (rid, _) = candidates.into_iter().next().unwrap();
+                    self.add_resource(source_id, rid, child_depth);
+                    let target_id = resource_node_id(MESHSET, rid);
+                    self.add_edge(
+                        source_id,
+                        &target_id,
+                        "AssetPath",
+                        format!("AssetPaths[{path_index}] type=2"),
+                        Some(path.asset_name.clone()),
+                        if exact_match { "exact_meshset_path" } else { "unique_meshset_filename" },
+                    );
+                } else {
+                    let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
+                    let reason = if candidates.is_empty() {
+                        "AssetPaths.AssetName did not resolve to a MeshSet resource"
+                    } else {
+                        "AssetPaths.AssetName matches multiple distinct MeshSet resource IDs"
+                    };
+                    self.unresolved_node(
+                        missing_id.clone(),
+                        "unresolved_asset_path",
+                        &path.asset_name,
+                        child_depth,
+                        reason,
+                    );
+                    if let Some(node) = self.nodes.get_mut(&missing_id) {
+                        node.properties.insert("asset_type_id".to_owned(), "2".to_owned());
+                    }
+                    self.add_edge(
+                        source_id,
+                        &missing_id,
+                        "AssetPath",
+                        format!("AssetPaths[{path_index}] type=2"),
+                        Some(path.asset_name.clone()),
+                        "meshset_path_unresolved",
+                    );
+                }
+                continue;
+            }
+
             // AssetPaths commonly stores only the preset's filename, while the EBX manifest
             // indexes its full virtual path. Permit that short form only when the expected
             // root type narrows it to one unique EBX. Never select an arbitrary basename match.
