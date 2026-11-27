@@ -172,6 +172,41 @@ fn build_global_index(
                 );
             }
         }
+
+        // Some chunks live only in the TOC chunk table, not in a bundle manifest.
+        // Index those too so the dependency graph does not mistake them for missing data.
+        if let (Ok(toc_data), Some(bundle)) = (folder.toc(toc), listing.bundles.first()) {
+            for toc_chunk in &toc_data.chunks {
+                match bundle.toc_chunk(source, &toc_chunk.guid) {
+                    Ok(Some((file, decoded_size))) => {
+                        let name = hex(&toc_chunk.guid).to_ascii_lowercase();
+                        let entry = Listed {
+                            toc: toc.to_owned(),
+                            bundle: "__toc_chunk__".to_owned(),
+                            kind: Kind::Chunk,
+                            index: usize::MAX,
+                            name: name.clone(),
+                            resource_type: None,
+                            resource_id: None,
+                            size: match u32::try_from(decoded_size) {
+                                Ok(size) => size,
+                                Err(_) => {
+                                    unread.push(format!("{toc}: TOC chunk {name} is too large to index"));
+                                    continue;
+                                }
+                            },
+                            file,
+                        };
+                        let rows = by_chunk_guid.entry(name).or_default();
+                        if !rows.iter().any(|row| row.entry.index == usize::MAX && row.entry.toc == toc) {
+                            rows.push(LocatedAsset { entry });
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => unread.push(format!("{toc}: could not index TOC chunk {}: {error}", hex(&toc_chunk.guid))),
+                }
+            }
+        }
     }
 
     Ok(GlobalAssetIndex {
@@ -2377,21 +2412,28 @@ fn graph_asset_to_project(
                 .ok_or_else(|| format!("Source chunk {guid} disappeared from index"))?;
             let location = locations.first().ok_or_else(|| format!("Source chunk {guid} has no location"))?;
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
-            let bundle = source.bundle(&location.entry.toc, &location.entry.bundle)?;
-            let manifest_chunk = bundle.manifest.chunks.get(location.entry.index)
-                .ok_or("Chunk manifest index is invalid")?;
-            let chunk_meta = bundle.manifest.chunk_meta().unwrap_or_default();
-            let first_mip = chunk_meta.get(location.entry.index).and_then(|meta| match &meta.meta {
-                ChunkMetaBody::FirstMip(mip) => Some(*mip),
-                _ => None,
-            }).unwrap_or(-1);
+            let (logical_offset, logical_size, first_mip) = if location.entry.index == usize::MAX {
+                (0, u64::try_from(data.len())?, -1)
+            } else {
+                let bundle = source.bundle(&location.entry.toc, &location.entry.bundle)?;
+                let manifest_chunk = bundle.manifest.chunks.get(location.entry.index)
+                    .ok_or("Chunk manifest index is invalid")?;
+                let chunk_meta = bundle.manifest.chunk_meta().unwrap_or_default();
+                let first_mip = chunk_meta.get(location.entry.index).and_then(|meta| match &meta.meta {
+                    ChunkMetaBody::FirstMip(mip) => Some(*mip),
+                    _ => None,
+                }).unwrap_or(-1);
+                (manifest_chunk.loff, u64::from(manifest_chunk.lsize), first_mip)
+            };
             let id_bytes = raw_key.as_bytes();
             if id_bytes.len() != 32 { return Err(format!("Chunk GUID has invalid manifest form: {raw_key}").into()); }
             let mut id = [0u8; 16];
             for (i, byte) in id.iter_mut().enumerate() {
                 *byte = u8::from_str_radix(std::str::from_utf8(&id_bytes[i * 2..i * 2 + 2])?, 16)?;
             }
-            let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
+            let mut bundles: Vec<String> = locations.iter()
+                .filter(|row| row.entry.bundle != "__toc_chunk__")
+                .map(|row| row.entry.bundle.clone()).collect();
             bundles.sort();
             bundles.dedup();
             let superbundles: Vec<String> = locations.iter()
@@ -2412,8 +2454,8 @@ fn graph_asset_to_project(
                 links,
                 range_start: 0,
                 range_end: 0,
-                logical_offset: manifest_chunk.loff,
-                logical_size: u64::from(manifest_chunk.lsize),
+                logical_offset,
+                logical_size,
                 first_mip,
                 data,
             }))
