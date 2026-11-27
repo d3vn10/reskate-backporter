@@ -840,7 +840,6 @@ fn create_donor_probe(
 
 const DEFAULT_GRAPH_MAX_DEPTH: usize = 5;
 const DEFAULT_GRAPH_MAX_NODES: usize = 10_000;
-const MAX_ASSET_PATH_CANDIDATES: usize = 128;
 
 #[derive(Clone, Debug, Serialize)]
 struct GraphLocation {
@@ -3566,7 +3565,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
         eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
-        eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");\n        eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
+        eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
+        eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         std::process::exit(2);
     };
     if first_arg == "discover" {
@@ -3575,7 +3575,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if first_arg == "compare" {
         return run_compare(args.collect());
     }
-    if first_arg == "inspect-bundlereftable" {\n        return run_bundle_ref_inspection(args.collect());\n    }\n    let data_root = first_arg;
+    if first_arg == "inspect-bundlereftable" {
+        return run_bundle_ref_inspection(args.collect());
+    }
+    let data_root = first_arg;
     let Some(oodle_path) = args.next() else {
         eprintln!("Missing Oodle DLL path. On Windows, pass the game's oo2core_9_win64.dll.");
         std::process::exit(2);
