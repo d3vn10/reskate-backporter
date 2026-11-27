@@ -2410,7 +2410,9 @@ fn graph_asset_to_project(
                 .ok_or_else(|| format!("Chunk {guid} has no source location"))?;
             let locations = source_index.by_chunk_guid.get(&raw_key)
                 .ok_or_else(|| format!("Source chunk {guid} disappeared from index"))?;
-            let location = locations.first().ok_or_else(|| format!("Source chunk {guid} has no location"))?;
+            let location = locations.iter().find(|row| row.entry.index == usize::MAX)
+                .or_else(|| locations.first())
+                .ok_or_else(|| format!("Source chunk {guid} has no location"))?;
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
             let (logical_offset, logical_size, first_mip) = if location.entry.index == usize::MAX {
                 (0, u64::try_from(data.len())?, -1)
