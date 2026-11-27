@@ -68,3 +68,19 @@ The next major steps are dual-installation support, cross-installation dependenc
 - The final backport must be self-contained with respect to all assets that ReSkate does not already provide.
 
 The intended result is an automated cosmetic backporting workflow, not just a dependency scanner or asset extraction utility.
+
+## Comparing a source cosmetic against a ReSkate donor
+
+The `compare` command traces one cosmetic from the source installation and one donor cosmetic from ReSkate, then checks the source dependency graph against the full ReSkate asset index.
+
+```powershell
+cargo run --release -- compare "G:\\UpdatedGame\\Data" "G:\\ReSkate\\Data" "G:\\UpdatedGame\\oo2core_9_win64.dll" ".\\output" "items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001" "items/cust_tops/own_topshirt_adidas_tshirtrelaxed_00001"
+```
+
+The command writes:
+
+- `source_graph.json/.dot` and `source_graph_summary.txt`: the source cosmetic's dependency graph.
+- `donor_graph.json/.dot` and `donor_graph_summary.txt`: the ReSkate donor's dependency graph.
+- `backport_comparison.json` and `backport_comparison.txt`: source dependencies and the ReSkate matches or missing references found so far.
+
+This is an investigation pass only. It does not extract, clone, rewrite, or package game assets. Exact EBX paths and identifiers are used for direct matches. Same-name resource matches and donor MeshSet structural signatures are reported as leads, not confirmed replacements. EBX field-level and resource/chunk payload equivalence checks remain future work.

@@ -1363,21 +1363,16 @@ impl GraphBuilder<'_, '_> {
     fn add_asset_path_edges(&mut self, pending: &PendingDocument, source_id: &str) -> Result<(), Box<dyn Error>> {
         let paths = extract_asset_paths(&pending.document);
         for (path_index, path) in paths.iter().enumerate() {
-            let basename = path
-                .asset_name
-                .rsplit('/')
-                .next()
-                .unwrap_or(path.asset_name.as_str())
-                .to_ascii_lowercase();
             let child_depth = pending.depth.saturating_add(1);
-            let Some(locations) = self.index.by_basename.get(&basename).cloned() else {
+            let exact_path = path.asset_name.replace('\\\\', "/").to_ascii_lowercase();
+            let Some(locations) = self.index.by_name.get(&exact_path).cloned() else {
                 let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
                 self.unresolved_node(
                     missing_id.clone(),
-                    "missing_asset_path",
+                    "unresolved_asset_path",
                     &path.asset_name,
                     child_depth,
-                    "No EBX basename matched AssetPaths.AssetName",
+                    "AssetPaths.AssetName did not exactly match an indexed EBX path; basename fallback is intentionally disabled",
                 );
                 self.add_edge(
                     source_id,
@@ -1385,7 +1380,7 @@ impl GraphBuilder<'_, '_> {
                     "AssetPath",
                     format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
                     Some(path.asset_name.clone()),
-                    "unresolved",
+                    "exact_path_not_found",
                 );
                 continue;
             };
@@ -1393,7 +1388,7 @@ impl GraphBuilder<'_, '_> {
             let expected_type = Self::expected_asset_type(path.asset_type_id.as_deref());
             let mut candidates: Vec<(LocatedAsset, Document)> = Vec::new();
             let mut read_failures = 0usize;
-            for location in locations.iter().take(MAX_ASSET_PATH_CANDIDATES) {
+            for location in &locations {
                 let size = usize::try_from(location.entry.size)?;
                 let bytes = match self.source.payload(location.entry.file, size) {
                     Ok(bytes) => bytes,
@@ -1421,9 +1416,9 @@ impl GraphBuilder<'_, '_> {
             if candidates.is_empty() {
                 let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
                 let reason = if expected_type.is_some() {
-                    format!("No basename candidate had expected root type {expected_type:?}; {read_failures} candidates unreadable")
+                    format!("Exact EBX path exists, but no readable entry had expected root type {expected_type:?}; {read_failures} entries unreadable")
                 } else {
-                    format!("No readable EBX basename candidate; {read_failures} candidates unreadable")
+                    format!("Exact EBX path exists, but no entry could be decoded; {read_failures} entries unreadable")
                 };
                 self.unresolved_node(
                     missing_id.clone(),
@@ -1438,7 +1433,7 @@ impl GraphBuilder<'_, '_> {
                     "AssetPath",
                     format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
                     Some(path.asset_name.clone()),
-                    "unresolved",
+                    "exact_path_unreadable_or_wrong_type",
                 );
                 continue;
             }
@@ -1448,7 +1443,7 @@ impl GraphBuilder<'_, '_> {
                 .map(|(_, document)| document.file_guid)
                 .collect::<BTreeSet<_>>()
                 .len();
-            let confidence = if unique_count == 1 { "basename_and_type" } else { "ambiguous_basename_and_type" };
+            let confidence = if unique_count == 1 { "exact_path_and_type" } else { "duplicate_exact_path_entries" };
             for (location, document) in candidates {
                 let target_id = self.document_node(&location, &document, child_depth);
                 self.add_edge(
@@ -1460,15 +1455,6 @@ impl GraphBuilder<'_, '_> {
                     confidence,
                 );
                 self.queue_document(location, document, child_depth);
-            }
-
-            if locations.len() > MAX_ASSET_PATH_CANDIDATES {
-                self.diagnostics.push(format!(
-                    "AssetPath {} had {} basename candidates; only first {} examined",
-                    path.asset_name,
-                    locations.len(),
-                    MAX_ASSET_PATH_CANDIDATES
-                ));
             }
         }
         Ok(())
@@ -1819,15 +1805,312 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+
+#[derive(Clone, Debug, Serialize)]
+struct AssetComparison {
+    source_node_id: String,
+    kind: String,
+    source_asset: String,
+    status: String,
+    reskate_matches: Vec<String>,
+    donor_meshset_candidates: Vec<String>,
+    notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CompareReport {
+    source_item: String,
+    reskate_donor_item: String,
+    source_dependency_nodes: usize,
+    donor_dependency_nodes: usize,
+    source_diagnostics: Vec<String>,
+    donor_diagnostics: Vec<String>,
+    comparisons: Vec<AssetComparison>,
+}
+
+fn meshset_signature(node: &GraphNode) -> Option<String> {
+    if node.properties.get("resource_kind").map(String::as_str) != Some("MeshSet") {
+        return None;
+    }
+    Some(format!(
+        "{}|{}|{}",
+        node.properties.get("mesh_type").map(String::as_str).unwrap_or("?"),
+        node.properties.get("lod_count").map(String::as_str).unwrap_or("?"),
+        node.properties.get("materials").map(String::as_str).unwrap_or("")
+    ))
+}
+
+fn format_graph_locations(locations: &[LocatedAsset]) -> Vec<String> {
+    locations.iter().map(|location| {
+        format!("{} :: {} [{}]", location.entry.toc, location.entry.bundle, location.entry.name)
+    }).collect()
+}
+
+fn compare_source_graph(
+    source_graph: &DependencyGraph,
+    reskate_index: &GlobalAssetIndex,
+    reskate_source: &Source<'_>,
+    donor_graph: &DependencyGraph,
+) -> Vec<AssetComparison> {
+    let donor_meshsets: Vec<&GraphNode> = donor_graph.nodes.iter()
+        .filter(|node| meshset_signature(node).is_some())
+        .collect();
+
+    let mut comparisons = Vec::new();
+    for node in &source_graph.nodes {
+        let mut comparison = AssetComparison {
+            source_node_id: node.id.clone(),
+            kind: node.kind.clone(),
+            source_asset: node.path.clone().unwrap_or_else(|| node.label.clone()),
+            status: node.status.clone(),
+            reskate_matches: Vec::new(),
+            donor_meshset_candidates: Vec::new(),
+            notes: Vec::new(),
+        };
+
+        match node.kind.as_str() {
+            "ebx" => {
+                if let Some(path) = node.path.as_deref() {
+                    if let Some(locations) = reskate_index.by_name.get(&path.to_ascii_lowercase()) {
+                        let mut root_types = BTreeSet::new();
+                        let mut unreadable = 0usize;
+                        for location in locations {
+                            let Ok(size) = usize::try_from(location.entry.size) else {
+                                unreadable += 1;
+                                continue;
+                            };
+                            let Ok(bytes) = reskate_source.payload(location.entry.file, size) else {
+                                unreadable += 1;
+                                continue;
+                            };
+                            match ebx::read(&bytes) {
+                                Ok(document) => { root_types.insert(document.root_type); }
+                                Err(_) => unreadable += 1,
+                            }
+                        }
+                        comparison.reskate_matches = format_graph_locations(locations);
+                        if root_types.contains(node.root_type.as_deref().unwrap_or("")) {
+                            comparison.status = "exact_path_and_root_type_match_needs_field_comparison".to_owned();
+                            comparison.notes.push("The same EBX path and root type exist in ReSkate. Full field-level equivalence has not yet been checked.".to_owned());
+                        } else if !root_types.is_empty() {
+                            comparison.status = "exact_path_exists_with_different_root_type".to_owned();
+                            comparison.notes.push(format!("ReSkate root type(s): {}", root_types.into_iter().collect::<Vec<_>>().join(", ")));
+                        } else {
+                            comparison.status = "exact_path_exists_but_is_unreadable".to_owned();
+                        }
+                        if unreadable > 0 {
+                            comparison.notes.push(format!("{unreadable} matching ReSkate EBX location(s) could not be decoded."));
+                        }
+                    } else {
+                        comparison.status = "missing_from_reskate_exact_path".to_owned();
+                        comparison.notes.push("No EBX with this exact full asset path exists in the ReSkate index.".to_owned());
+                    }
+                } else {
+                    comparison.status = "ebx_without_resolved_path".to_owned();
+                }
+            }
+            "resource" => {
+                let source_type = node.resource_type.as_deref().unwrap_or("");
+                let source_id = node.resource_id.as_deref().unwrap_or("").trim_start_matches("0x");
+                if let Ok(resource_id) = u64::from_str_radix(source_id, 16) {
+                    if let Some(locations) = reskate_index.by_resource_id.get(&resource_id) {
+                        let typed: Vec<LocatedAsset> = locations.iter()
+                            .filter(|location| location.entry.resource_type
+                                .is_some_and(|kind| format!("{kind:#010x}") == source_type))
+                            .cloned()
+                            .collect();
+                        if !typed.is_empty() {
+                            comparison.reskate_matches = format_graph_locations(&typed);
+                            comparison.status = "same_resource_id_and_type_needs_payload_comparison".to_owned();
+                            comparison.notes.push("Resource ID and type match across installations; decoded resource contents still need comparison.".to_owned());
+                        }
+                    }
+                }
+
+                if comparison.reskate_matches.is_empty() {
+                    let candidates: Vec<LocatedAsset> = reskate_index.by_resource_id.values()
+                        .flatten()
+                        .filter(|location| {
+                            location.entry.name.eq_ignore_ascii_case(&node.label)
+                                && location.entry.resource_type
+                                    .is_some_and(|kind| format!("{kind:#010x}") == source_type)
+                        })
+                        .cloned()
+                        .collect();
+                    if !candidates.is_empty() {
+                        comparison.reskate_matches = format_graph_locations(&candidates);
+                        comparison.status = "same_resource_name_and_type_candidate_unverified".to_owned();
+                        comparison.notes.push("Exact resource ID differs. Matching resource name and type are only a candidate, not proof of equivalent content.".to_owned());
+                    } else {
+                        comparison.status = "no_exact_reskate_resource_match_found".to_owned();
+                        comparison.notes.push("No matching resource ID/type or exact resource name/type was found in ReSkate.".to_owned());
+                    }
+                }
+
+                if let Some(signature) = meshset_signature(node) {
+                    for donor in &donor_meshsets {
+                        if meshset_signature(donor).as_deref() == Some(signature.as_str()) {
+                            comparison.donor_meshset_candidates.push(format!(
+                                "{} [{}] LODs={} materials={}",
+                                donor.label,
+                                donor.id,
+                                donor.properties.get("lod_count").map(String::as_str).unwrap_or("?"),
+                                donor.properties.get("materials").map(String::as_str).unwrap_or("<none>")
+                            ));
+                        }
+                    }
+                    if !comparison.donor_meshset_candidates.is_empty() {
+                        comparison.notes.push("Donor MeshSet has matching type, LOD count, and material-name signature. This is a structural lead only; geometry and material behavior are not proven equivalent.".to_owned());
+                    }
+                }
+            }
+            "chunk" => {
+                if let Some(guid) = node.chunk_guid.as_deref() {
+                    let key = guid.replace('-', "").to_ascii_lowercase();
+                    if let Some(locations) = reskate_index.by_chunk_guid.get(&key) {
+                        comparison.reskate_matches = format_graph_locations(locations);
+                        comparison.status = "same_chunk_guid_present".to_owned();
+                        comparison.notes.push("The exact chunk GUID exists in ReSkate; payload verification is still pending.".to_owned());
+                    } else {
+                        comparison.status = "missing_exact_chunk_guid_from_reskate".to_owned();
+                        comparison.notes.push("The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.".to_owned());
+                    }
+                }
+            }
+            _ => {
+                if node.status != "present" {
+                    comparison.notes.push(node.properties.get("reason").cloned().unwrap_or_else(|| "Source dependency could not be resolved.".to_owned()));
+                }
+            }
+        }
+
+        comparisons.push(comparison);
+    }
+    comparisons
+}
+
+fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+    if args.len() != 6 {
+        return Err(
+            "Usage: reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source cosmetic EBX path> <ReSkate donor EBX path>"
+                .into(),
+        );
+    }
+
+    let source_root = PathBuf::from(&args[0]);
+    let reskate_root = PathBuf::from(&args[1]);
+    let oodle_path = PathBuf::from(&args[2]);
+    let output_dir = PathBuf::from(&args[3]);
+    let source_item = args[4].to_string_lossy().into_owned();
+    let donor_item = args[5].to_string_lossy().into_owned();
+    fs::create_dir_all(&output_dir)?;
+
+    let source_folder = Folder::open(&source_root)?;
+    let reskate_folder = Folder::open(&reskate_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+    let source = Source { folder: &source_folder, base: Some(&source_folder), oodle: Some(&oodle) };
+    let reskate = Source { folder: &reskate_folder, base: Some(&reskate_folder), oodle: Some(&oodle) };
+
+    println!("Indexing source installation...");
+    let mut source_unread = Vec::new();
+    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
+    println!("Indexing ReSkate installation...");
+    let mut reskate_unread = Vec::new();
+    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+
+    let source_found = load_target_candidates(&source, &source_index, &source_item)?;
+    if source_found.len() != 1 {
+        return Err(format!("Expected exactly one source copy of {source_item}, found {}.", source_found.len()).into());
+    }
+    let donor_found = load_target_candidates(&reskate, &reskate_index, &donor_item)?;
+    if donor_found.len() != 1 {
+        return Err(format!("Expected exactly one ReSkate donor copy of {donor_item}, found {}.", donor_found.len()).into());
+    }
+
+    println!("Walking source cosmetic dependencies...");
+    let source_graph = build_dependency_graph(
+        &source, &source_index, &source_found[0], &source_item,
+        DEFAULT_GRAPH_MAX_DEPTH, DEFAULT_GRAPH_MAX_NODES,
+    )?;
+    println!("Walking ReSkate donor dependencies...");
+    let donor_graph = build_dependency_graph(
+        &reskate, &reskate_index, &donor_found[0], &donor_item,
+        DEFAULT_GRAPH_MAX_DEPTH, DEFAULT_GRAPH_MAX_NODES,
+    )?;
+
+    fs::write(output_dir.join("source_graph.json"), serde_json::to_vec_pretty(&source_graph)?)?;
+    fs::write(output_dir.join("source_graph.dot"), graph_to_dot(&source_graph))?;
+    fs::write(output_dir.join("source_graph_summary.txt"), graph_summary(&source_graph))?;
+    fs::write(output_dir.join("donor_graph.json"), serde_json::to_vec_pretty(&donor_graph)?)?;
+    fs::write(output_dir.join("donor_graph.dot"), graph_to_dot(&donor_graph))?;
+    fs::write(output_dir.join("donor_graph_summary.txt"), graph_summary(&donor_graph))?;
+
+    let comparisons = compare_source_graph(&source_graph, &reskate_index, &reskate, &donor_graph);
+    let report = CompareReport {
+        source_item: source_item.clone(),
+        reskate_donor_item: donor_item.clone(),
+        source_dependency_nodes: source_graph.nodes.len(),
+        donor_dependency_nodes: donor_graph.nodes.len(),
+        source_diagnostics: source_graph.diagnostics.clone(),
+        donor_diagnostics: donor_graph.diagnostics.clone(),
+        comparisons,
+    };
+
+    let mut text_report = String::new();
+    let _ = writeln!(text_report, "ReSkate cosmetic backport dependency comparison");
+    let _ = writeln!(text_report, "===============================================");
+    let _ = writeln!(text_report, "Source cosmetic: {source_item}");
+    let _ = writeln!(text_report, "ReSkate donor:   {donor_item}");
+    let _ = writeln!(text_report, "Source graph nodes: {}", report.source_dependency_nodes);
+    let _ = writeln!(text_report, "Donor graph nodes:  {}", report.donor_dependency_nodes);
+    let _ = writeln!(text_report, "Source unreadable manifest entries: {}", source_unread.len());
+    let _ = writeln!(text_report, "ReSkate unreadable manifest entries: {}", reskate_unread.len());
+    let _ = writeln!(text_report, "\nSource dependencies and ReSkate resolution:");
+    for item in &report.comparisons {
+        let _ = writeln!(text_report, "\n[{}] {} ({})", item.status, item.source_asset, item.kind);
+        for location in &item.reskate_matches {
+            let _ = writeln!(text_report, "  ReSkate: {location}");
+        }
+        for candidate in &item.donor_meshset_candidates {
+            let _ = writeln!(text_report, "  Donor MeshSet candidate: {candidate}");
+        }
+        for note in &item.notes {
+            let _ = writeln!(text_report, "  Note: {note}");
+        }
+    }
+    let _ = writeln!(text_report, "\nSource graph diagnostics:");
+    for diagnostic in &report.source_diagnostics {
+        let _ = writeln!(text_report, "  - {diagnostic}");
+    }
+    let _ = writeln!(text_report, "\nReSkate donor graph diagnostics:");
+    for diagnostic in &report.donor_diagnostics {
+        let _ = writeln!(text_report, "  - {diagnostic}");
+    }
+
+    fs::write(output_dir.join("backport_comparison.json"), serde_json::to_vec_pretty(&report)?)?;
+    fs::write(output_dir.join("backport_comparison.txt"), text_report)?;
+    println!("\nComparison complete.");
+    println!("Report: {}", output_dir.join("backport_comparison.txt").display());
+    println!("JSON:   {}", output_dir.join("backport_comparison.json").display());
+    println!("Source graph: {}", output_dir.join("source_graph.json").display());
+    println!("Donor graph:  {}", output_dir.join("donor_graph.json").display());
+    println!("No game assets were extracted or modified.");
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
         eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
+        eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         std::process::exit(2);
     };
     if first_arg == "discover" {
         return run_discovery(args.collect());
+    }
+    if first_arg == "compare" {
+        return run_compare(args.collect());
     }
     let data_root = first_arg;
     let Some(oodle_path) = args.next() else {
