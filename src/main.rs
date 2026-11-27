@@ -2763,7 +2763,13 @@ fn build_project_assets(
     if let Some(bundle_table) = build_bundle_ref_table_project_asset(
         source, source_index, reskate, reskate_index, graph,
     )? {
-        assets.push(bundle_table);
+        if let Some(existing) = assets.iter_mut().find(|asset| {
+            asset.kind == 2 && asset.name.eq_ignore_ascii_case(&bundle_table.name)
+        }) {
+            *existing = bundle_table;
+        } else {
+            assets.push(bundle_table);
+        }
     }
 
     let collection_bytes = ebx::write(collection)?;
@@ -2772,7 +2778,7 @@ fn build_project_assets(
         .into_iter().flatten().map(|row| row.entry.bundle.clone()).collect();
     collection_bundles.sort();
     collection_bundles.dedup();
-    assets.push(ProjectAsset {
+    let collection_asset = ProjectAsset {
         kind: 1,
         added: false,
         name: collection_location.entry.name.clone(),
@@ -2790,7 +2796,14 @@ fn build_project_assets(
         logical_size: 0,
         first_mip: -1,
         data: collection_bytes,
-    });
+    };
+    if let Some(existing) = assets.iter_mut().find(|asset| {
+        asset.kind == 1 && asset.name.eq_ignore_ascii_case(&collection_asset.name)
+    }) {
+        *existing = collection_asset;
+    } else {
+        assets.push(collection_asset);
+    }
 
     if !assets.iter().any(|asset| asset.kind == 1 && asset.name.eq_ignore_ascii_case(item_path)) {
         return Err(format!("The source cosmetic EBX {item_path} was not included in the project dependency graph.").into());
