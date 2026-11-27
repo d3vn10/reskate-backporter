@@ -2392,6 +2392,28 @@ fn write_item_collection_patch(
     Ok(())
 }
 
+fn write_item_collection_import_list(
+    output: &Path,
+    collection: &Document,
+    source_index: &GlobalAssetIndex,
+    reskate_index: &GlobalAssetIndex,
+) -> Result<(), Box<dyn Error>> {
+    let mut text = String::new();
+    let _ = writeln!(text, "Item collection imports: {}", collection.imports.len());
+    for (import_index, import) in collection.imports.iter().enumerate() {
+        let path = reskate_index.guid_names.get(&import.file_guid)
+            .or_else(|| source_index.guid_names.get(&import.file_guid))
+            .unwrap_or("<unresolved asset path>");
+        let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
+        let _ = writeln!(text, "Import[{import_index}] {path}");
+        let _ = writeln!(text, "Class: {}", guid_text(&import.class_guid));
+        let _ = writeln!(text, "File: {}", guid_text(&import.file_guid));
+        let _ = writeln!(text);
+    }
+    fs::write(output, text)?;
+    Ok(())
+}
+
 fn register_source_item_in_reskate_collection(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
@@ -2437,6 +2459,12 @@ fn register_source_item_in_reskate_collection(
         source_item.document.file_guid,
         source_import.class_guid,
         import_index,
+    )?;
+    write_item_collection_import_list(
+        &output_dir.join("item_collection_imports.txt"),
+        &reskate_collection,
+        source_index,
+        reskate_index,
     )?;
 
     Ok(ItemCollectionRegistration {
