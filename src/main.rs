@@ -2342,9 +2342,17 @@ fn graph_asset_to_project(
             let Some(path) = node.path.as_deref() else { return Ok(None) };
             let locations = source_index.by_name.get(&path.to_ascii_lowercase())
                 .ok_or_else(|| format!("Source EBX disappeared from index: {path}"))?;
-            let location = locations.first().ok_or_else(|| format!("Source EBX has no bundle location: {path}"))?;
-            let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
-            let document = ebx::read(&data)?;
+            let mut selected = None;
+            for location in locations {
+                let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
+                let document = ebx::read(&data)?;
+                if node.file_guid.as_deref() == Some(guid_text(&document.file_guid).as_str()) {
+                    selected = Some((location, data, document));
+                    break;
+                }
+            }
+            let (location, data, document) = selected
+                .ok_or_else(|| format!("Could not load source EBX {path} with the GUID recorded in its dependency graph"))?;
             let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
             bundles.sort();
             bundles.dedup();
@@ -2802,7 +2810,18 @@ fn build_project_assets(
     for node in &graph.nodes {
         if let Some(asset) = graph_asset_to_project(source, source_index, reskate_index, graph, node)? {
             let key = (asset.kind, asset.name.to_ascii_lowercase());
-            if seen.insert(key) { assets.push(asset); }
+            if seen.insert(key.clone()) {
+                assets.push(asset);
+            } else if let Some(existing) = assets.iter().find(|existing| {
+                existing.kind == key.0 && existing.name.eq_ignore_ascii_case(&key.1)
+            }) {
+                if existing.id != asset.id || existing.res_rid != asset.res_rid {
+                    return Err(format!(
+                        "Multiple distinct source assets resolve to the same project name {}; refusing to drop one.",
+                        asset.name
+                    ).into());
+                }
+            }
         }
     }
 
