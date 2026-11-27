@@ -2699,8 +2699,7 @@ fn build_project_assets(
     }
 
     if let Some(bundle_table) = build_bundle_ref_table_project_asset(
-        source, source_index, &Source { folder: reskate.folder, base: reskate.base, oodle: reskate.oodle },
-        reskate_index, graph,
+        source, source_index, reskate, reskate_index, graph,
     )? {
         assets.push(bundle_table);
     }
