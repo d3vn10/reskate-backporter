@@ -2869,6 +2869,135 @@ fn find_bundle_ref_table_resource(
     Ok((location, resource.bytes, resource.meta))
 }
 
+
+fn write_bundle_ref_table_inspection(
+    label: &str,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    output_dir: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let (location, data, meta) = find_bundle_ref_table_resource(source, index)?;
+    let stem = format!("{label}_cas_main_bundlereftable");
+    fs::write(output_dir.join(format!("{stem}.res")), &data)?;
+    fs::write(output_dir.join(format!("{stem}.meta")), &meta)?;
+
+    let mut report = String::new();
+    let _ = writeln!(report, "BundleRefTable inspection: {label}");
+    let _ = writeln!(report, "================================");
+    let _ = writeln!(report, "Resource name: {}", location.entry.name);
+    let _ = writeln!(report, "Resource ID: {:#018x}", location.entry.resource_id.unwrap_or_default());
+    let _ = writeln!(report, "Resource type: {:#010x}", location.entry.resource_type.unwrap_or_default());
+    let _ = writeln!(report, "TOC: {}", location.entry.toc);
+    let _ = writeln!(report, "Bundle: {}", location.entry.bundle);
+    let _ = writeln!(report, "Data bytes: {}", data.len());
+    let _ = writeln!(report, "Meta bytes: {}", meta.len());
+    let _ = writeln!(report, "\nMetadata (16 bytes):");
+    for (offset, chunk) in meta.chunks(4).enumerate() {
+        let _ = writeln!(report, "  +{:#04x}: {}", offset * 4, chunk.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+    }
+
+    let _ = writeln!(report, "\nHeader DWORD/QWORD values (raw, little-endian):");
+    for offset in (0..128usize).step_by(4) {
+        if offset + 4 > data.len() { break; }
+        let value = table_u32(&data, offset)?;
+        if offset % 8 == 0 && offset + 8 <= data.len() {
+            let wide = table_u64(&data, offset)?;
+            let _ = writeln!(report, "  +{offset:#04x}: u32={value:#010x}  u64={wide:#018x}");
+        } else {
+            let _ = writeln!(report, "  +{offset:#04x}: u32={value:#010x}");
+        }
+    }
+
+    let payload = data.len().saturating_sub(20);
+    let pool = usize::try_from(table_u64(&data, 16).unwrap_or(u64::MAX)).ok();
+    let lookups = usize::try_from(table_u64(&data, 8).unwrap_or(u64::MAX)).ok();
+    let bundles = usize::try_from(table_u64(&data, 24).unwrap_or(u64::MAX)).ok();
+    let count = table_u32(&data, 72).unwrap_or(u32::MAX);
+    let bundle_count = table_u32(&data, 76).unwrap_or(u32::MAX);
+    let _ = writeln!(report, "\nCandidate section values:");
+    let _ = writeln!(report, "  payload_end={payload:#x}");
+    let _ = writeln!(report, "  pool={}", pool.map_or_else(|| "<invalid>".to_owned(), |v| format!("{v:#x}")));
+    let _ = writeln!(report, "  bundles={}", bundles.map_or_else(|| "<invalid>".to_owned(), |v| format!("{v:#x}")));
+    let _ = writeln!(report, "  lookups={}", lookups.map_or_else(|| "<invalid>".to_owned(), |v| format!("{v:#x}")));
+    let _ = writeln!(report, "  bundle_count={bundle_count}");
+    let _ = writeln!(report, "  lookup_count={count}");
+
+    if let (Some(start), Some(end)) = (bundles, lookups) {
+        if start <= end && end <= payload {
+            let _ = writeln!(report, "\nRaw bundle section entries (8-byte rows):");
+            for (index, at) in (start..end).step_by(8).enumerate() {
+                if at + 8 > end { break; }
+                let first = table_u32(&data, at)?;
+                let second = table_u32(&data, at + 4)?;
+                let raw = &data[at..at + 8];
+                let decoded = pool.and_then(|pool_start| bundle_ref_text(&data, pool_start, start, first, 0).ok());
+                let _ = writeln!(report, "  [{index:05}] @{at:#08x} raw={} dword0={first:#010x} dword1={second:#010x} token0_path={}",
+                    raw.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
+                    decoded.as_deref().unwrap_or("<not decoded>"));
+            }
+        } else {
+            let _ = writeln!(report, "\nBundle section bounds invalid; raw section not iterated.");
+        }
+    }
+
+    if let (Some(start), Some(end), Some(pool_start)) = (lookups, bundles, pool) {
+        if start <= payload && count <= 200_000 && start.checked_add(count as usize * 16) == Some(payload) {
+            let _ = writeln!(report, "\nLookup rows (16-byte rows):");
+            for index in 0..count as usize {
+                let at = start + index * 16;
+                let hash = table_u64(&data, at)?;
+                let bundle = table_u32(&data, at + 8)?;
+                let token = table_u32(&data, at + 12)?;
+                let decoded = bundle_ref_text(&data, pool_start, end, token, 0)
+                    .unwrap_or_else(|error| format!("<decode error: {error}>"));
+                let _ = writeln!(report, "  [{index:05}] @{at:#08x} hash={hash:#018x} bundle={bundle} token={token:#010x} path={decoded}");
+            }
+        } else {
+            let _ = writeln!(report, "\nLookup row bounds/count do not match the candidate layout; lookup rows not iterated.");
+        }
+    }
+
+    let _ = writeln!(report, "\nRelocation trailer (last 20 bytes):");
+    if data.len() >= 20 {
+        for index in 0..5 {
+            let at = data.len() - 20 + index * 4;
+            let _ = writeln!(report, "  +{at:#x}: {:#010x}", table_u32(&data, at)?);
+        }
+    }
+    fs::write(output_dir.join(format!("{stem}.txt")), report)?;
+    println!("Wrote {stem}.res, {stem}.meta, and {stem}.txt");
+    Ok(())
+}
+
+fn run_bundle_ref_inspection(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+    if args.len() != 4 {
+        return Err("Usage: reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>".into());
+    }
+    let source_root = PathBuf::from(&args[0]);
+    let reskate_root = PathBuf::from(&args[1]);
+    let oodle_path = PathBuf::from(&args[2]);
+    let output_dir = PathBuf::from(&args[3]);
+    fs::create_dir_all(&output_dir)?;
+
+    let source_folder = Folder::open(&source_root)?;
+    let reskate_folder = Folder::open(&reskate_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+    let source = Source { folder: &source_folder, base: Some(&source_folder), oodle: Some(&oodle) };
+    let reskate = Source { folder: &reskate_folder, base: Some(&reskate_folder), oodle: Some(&oodle) };
+
+    println!("Indexing source installation...");
+    let mut source_unread = Vec::new();
+    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
+    println!("Indexing ReSkate installation...");
+    let mut reskate_unread = Vec::new();
+    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+
+    write_bundle_ref_table_inspection("source", &source, &source_index, &output_dir)?;
+    write_bundle_ref_table_inspection("reskate", &reskate, &reskate_index, &output_dir)?;
+    println!("Inspection complete: {}", output_dir.display());
+    Ok(())
+}
+
 fn build_bundle_ref_table_project_asset(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
@@ -3437,7 +3566,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
         eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
-        eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
+        eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");\n        eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         std::process::exit(2);
     };
     if first_arg == "discover" {
@@ -3446,7 +3575,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if first_arg == "compare" {
         return run_compare(args.collect());
     }
-    let data_root = first_arg;
+    if first_arg == "inspect-bundlereftable" {\n        return run_bundle_ref_inspection(args.collect());\n    }\n    let data_root = first_arg;
     let Some(oodle_path) = args.next() else {
         eprintln!("Missing Oodle DLL path. On Windows, pass the game's oo2core_9_win64.dll.");
         std::process::exit(2);
