@@ -10,7 +10,7 @@ use std::{
 };
 
 use frostbite_formats::{
-    bundle::Kind,
+    bundle::{Kind, ChunkMetaBody},
     ebx::{self, Document, Pointer, Value},
     fbmod::{self, Body, Entry, Fbmod, Stored},
     folder::{Folder, Source},
@@ -2145,6 +2145,293 @@ fn compare_source_graph(
     comparisons
 }
 
+
+
+#[derive(Clone)]
+struct ProjectAsset {
+    kind: u32,
+    added: bool,
+    name: String,
+    user_data: String,
+    res_type: u32,
+    res_rid: u64,
+    res_meta: Vec<u8>,
+    id: [u8; 16],
+    bundles: Vec<String>,
+    superbundles: Vec<String>,
+    links: Vec<String>,
+    range_start: u32,
+    range_end: u32,
+    logical_offset: u32,
+    logical_size: u64,
+    first_mip: i32,
+    data: Vec<u8>,
+}
+
+fn project_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+fn project_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
+fn project_i32(out: &mut Vec<u8>, value: i32) { out.extend_from_slice(&value.to_le_bytes()); }
+
+fn project_string(out: &mut Vec<u8>, value: &str) -> Result<(), Box<dyn Error>> {
+    project_u32(out, u32::try_from(value.len())?);
+    out.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<(), Box<dyn Error>> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RSPROJT1");
+    project_u32(&mut out, 2);
+    project_string(&mut out, "Skate")?;
+    project_u32(&mut out, 625200);
+    for value in [title, "ReSkate Backporter", "Cosmetics", "1.0",
+        "Backported cosmetic and its resolved dependencies.", ""] {
+        project_string(&mut out, value)?;
+    }
+    out.resize(out.len() + 40, 0);
+    project_u32(&mut out, u32::try_from(assets.len())?);
+
+    for asset in assets {
+        project_u32(&mut out, asset.kind | if asset.added { 0x100 } else { 0 });
+        project_string(&mut out, &asset.name)?;
+        project_string(&mut out, &asset.user_data)?;
+        project_u32(&mut out, if asset.kind == 2 { asset.res_type } else { 0 });
+        project_u64(&mut out, if asset.kind == 2 { asset.res_rid } else { 0 });
+        project_u64(&mut out, if asset.kind == 2 { asset.res_meta.len() as u64 } else { 0 });
+        if asset.kind == 2 { out.extend_from_slice(&asset.res_meta); }
+        if asset.kind == 2 { out.extend_from_slice(&[0; 16]); } else { out.extend_from_slice(&asset.id); }
+        if asset.kind == 3 { out.extend_from_slice(&asset.id); } else { out.extend_from_slice(&[0; 16]); }
+        project_u32(&mut out, if asset.kind == 3 { asset.range_start } else { 0 });
+        project_u32(&mut out, if asset.kind == 3 { asset.range_end } else { 0 });
+        project_u32(&mut out, if asset.kind == 3 { asset.logical_offset } else { 0 });
+        project_u64(&mut out, if asset.kind == 3 { asset.logical_size } else { 0 });
+        project_i32(&mut out, if asset.kind == 3 { asset.first_mip } else { -1 });
+        for list in [&asset.bundles, &asset.superbundles, &asset.links] {
+            project_u32(&mut out, u32::try_from(list.len())?);
+            for value in list { project_string(&mut out, value)?; }
+        }
+        out.push(0);
+        project_u64(&mut out, asset.data.len() as u64);
+        out.extend_from_slice(&asset.data);
+    }
+
+    if out.get(..8) != Some(b"RSPROJT1") {
+        return Err("FBPROJECT header validation failed".into());
+    }
+    fs::write(path, out)?;
+    Ok(())
+}
+
+fn unique_bundles(locations: &[GraphLocation]) -> Vec<String> {
+    let mut result = BTreeSet::new();
+    for location in locations { result.insert(location.bundle.clone()); }
+    result.into_iter().collect()
+}
+
+fn outgoing_links(graph: &DependencyGraph, node_id: &str) -> Vec<String> {
+    let mut links = BTreeSet::new();
+    for edge in graph.edges.iter().filter(|edge| edge.from == node_id) {
+        if let Some(target) = graph.nodes.iter().find(|node| node.id == edge.to) {
+            links.insert(target.path.clone().unwrap_or_else(|| target.label.clone()));
+        }
+    }
+    links.into_iter().collect()
+}
+
+fn graph_asset_to_project(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
+    node: &GraphNode,
+) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
+    let links = outgoing_links(graph, &node.id);
+    match node.kind.as_str() {
+        "ebx" => {
+            let Some(path) = node.path.as_deref() else { return Ok(None) };
+            let locations = source_index.by_name.get(&path.to_ascii_lowercase())
+                .ok_or_else(|| format!("Source EBX disappeared from index: {path}"))?;
+            let location = locations.first().ok_or_else(|| format!("Source EBX has no bundle location: {path}"))?;
+            let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
+            let document = ebx::read(&data)?;
+            let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
+            bundles.sort();
+            bundles.dedup();
+            Ok(Some(ProjectAsset {
+                kind: 1,
+                added: !reskate_index.by_name.contains_key(&path.to_ascii_lowercase()),
+                name: path.to_owned(),
+                user_data: String::new(),
+                res_type: 0,
+                res_rid: 0,
+                res_meta: Vec::new(),
+                id: document.file_guid,
+                bundles,
+                superbundles: Vec::new(),
+                links,
+                range_start: 0,
+                range_end: 0,
+                logical_offset: 0,
+                logical_size: 0,
+                first_mip: -1,
+                data,
+            }))
+        }
+        "resource" => {
+            let rid_text = node.resource_id.as_deref().unwrap_or("").trim_start_matches("0x");
+            let rid = u64::from_str_radix(rid_text, 16)?;
+            let type_text = node.resource_type.as_deref().unwrap_or("").trim_start_matches("0x");
+            let resource_type = u32::from_str_radix(type_text, 16)?;
+            let locations = source_index.by_resource_id.get(&rid)
+                .ok_or_else(|| format!("Source resource ID {rid:#x} disappeared from index"))?;
+            let location = locations.iter().find(|row| row.entry.resource_type == Some(resource_type))
+                .ok_or_else(|| format!("Source resource {rid:#x} has no matching type {resource_type:#x}"))?;
+            let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
+            let existing = reskate_index.by_resource_id.get(&rid).is_some_and(|rows|
+                rows.iter().any(|row| row.entry.resource_type == Some(resource_type)));
+            let mut bundles: Vec<String> = locations.iter().filter(|row| row.entry.resource_type == Some(resource_type))
+                .map(|row| row.entry.bundle.clone()).collect();
+            bundles.sort();
+            bundles.dedup();
+            Ok(Some(ProjectAsset {
+                kind: 2,
+                added: !existing,
+                name: resource.name,
+                user_data: String::new(),
+                res_type: resource.rtype,
+                res_rid: rid,
+                res_meta: resource.meta.to_vec(),
+                id: [0; 16],
+                bundles,
+                superbundles: Vec::new(),
+                links,
+                range_start: 0,
+                range_end: 0,
+                logical_offset: 0,
+                logical_size: 0,
+                first_mip: -1,
+                data: resource.bytes,
+            }))
+        }
+        "chunk" => {
+            let guid = node.chunk_guid.as_deref().ok_or("Chunk graph node has no GUID")?;
+            let raw_key = node.locations.first().map(|location| location.asset_path.to_ascii_lowercase())
+                .ok_or_else(|| format!("Chunk {guid} has no source location"))?;
+            let locations = source_index.by_chunk_guid.get(&raw_key)
+                .ok_or_else(|| format!("Source chunk {guid} disappeared from index"))?;
+            let location = locations.first().ok_or_else(|| format!("Source chunk {guid} has no location"))?;
+            let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
+            let bundle = source.bundle(&location.entry.toc, &location.entry.bundle)?;
+            let manifest_chunk = bundle.manifest.chunks.get(location.entry.index)
+                .ok_or("Chunk manifest index is invalid")?;
+            let chunk_meta = bundle.manifest.chunk_meta().unwrap_or_default();
+            let first_mip = chunk_meta.get(location.entry.index).and_then(|meta| match meta.meta {
+                ChunkMetaBody::FirstMip(mip) => Some(mip),
+                _ => None,
+            }).unwrap_or(-1);
+            let id_bytes = raw_key.as_bytes();
+            if id_bytes.len() != 32 { return Err(format!("Chunk GUID has invalid manifest form: {raw_key}").into()); }
+            let mut id = [0u8; 16];
+            for (i, byte) in id.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(std::str::from_utf8(&id_bytes[i * 2..i * 2 + 2])?, 16)?;
+            }
+            let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
+            bundles.sort();
+            bundles.dedup();
+            let superbundle = location.entry.toc.to_ascii_lowercase().trim_end_matches(".toc").to_owned();
+            let existing = reskate_index.by_chunk_guid.contains_key(&raw_key);
+            Ok(Some(ProjectAsset {
+                kind: 3,
+                added: !existing,
+                name: guid.to_owned(),
+                user_data: String::new(),
+                res_type: 0,
+                res_rid: 0,
+                res_meta: Vec::new(),
+                id,
+                bundles,
+                superbundles: vec![superbundle],
+                links,
+                range_start: 0,
+                range_end: 0,
+                logical_offset: manifest_chunk.loff,
+                logical_size: u64::from(manifest_chunk.lsize),
+                first_mip,
+                data,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn build_project_assets(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
+    collection_location: &LocatedAsset,
+    collection: &Document,
+    item_path: &str,
+    item_class_guid: [u8; 16],
+) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
+    let incomplete: Vec<String> = graph.nodes.iter()
+        .filter(|node| node.kind == "unresolved_asset_path" || node.status != "present")
+        .map(|node| format!("{} [{}]", node.label, node.status))
+        .collect();
+    if !incomplete.is_empty() {
+        return Err(format!(
+            "Cannot create a complete project because {} source dependency node(s) are unresolved or unreadable. First: {}",
+            incomplete.len(), incomplete[0]
+        ).into());
+    }
+    if graph.diagnostics.iter().any(|message| message.contains("limit") || message.contains("omitted")) {
+        return Err("Cannot create a complete project because the dependency graph reached a traversal limit.".into());
+    }
+
+    let mut assets = Vec::new();
+    let mut seen = BTreeSet::new();
+    for node in &graph.nodes {
+        if let Some(asset) = graph_asset_to_project(source, source_index, reskate_index, graph, node)? {
+            let key = (asset.kind, asset.name.to_ascii_lowercase());
+            if seen.insert(key) { assets.push(asset); }
+        }
+    }
+
+    let collection_bytes = ebx::write(collection)?;
+    let mut collection_bundles: Vec<String> = reskate_index.by_name
+        .get(&collection_location.entry.name.to_ascii_lowercase())
+        .into_iter().flatten().map(|row| row.entry.bundle.clone()).collect();
+    collection_bundles.sort();
+    collection_bundles.dedup();
+    assets.push(ProjectAsset {
+        kind: 1,
+        added: false,
+        name: collection_location.entry.name.clone(),
+        user_data: "reskate-backporter:item-collection-registration:v1".to_owned(),
+        res_type: 0,
+        res_rid: 0,
+        res_meta: Vec::new(),
+        id: collection.file_guid,
+        bundles: collection_bundles,
+        superbundles: Vec::new(),
+        links: vec![item_path.to_owned()],
+        range_start: 0,
+        range_end: 0,
+        logical_offset: 0,
+        logical_size: 0,
+        first_mip: -1,
+        data: collection_bytes,
+    });
+
+    if !assets.iter().any(|asset| asset.kind == 1 && asset.name.eq_ignore_ascii_case(item_path)) {
+        return Err(format!("The source cosmetic EBX {item_path} was not included in the project dependency graph.").into());
+    }
+    if !assets.iter().any(|asset| asset.kind == 1 && asset.user_data == "reskate-backporter:item-collection-registration:v1") {
+        return Err("The modified item collection was not included in the project.".into());
+    }
+    let _ = item_class_guid;
+    Ok(assets)
+}
 
 #[derive(Serialize)]
 struct ItemCollectionRegistration {
