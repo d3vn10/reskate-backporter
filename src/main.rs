@@ -2548,6 +2548,18 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     fs::write(output_dir.join("donor_graph.dot"), graph_to_dot(&donor_graph))?;
     fs::write(output_dir.join("donor_graph_summary.txt"), graph_summary(&donor_graph))?;
 
+    for stale in [
+        "item_collection_registration.fbmod",
+        "item_collection_registration.json",
+        "item_collection_registration.txt",
+        "item_collection_imports.txt",
+    ] {
+        let path = output_dir.join(stale);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+    }
+
     let registration = match register_source_item_in_reskate_collection(
         &source, &source_index, &reskate, &reskate_index, &source_found[0], &output_dir, GAME_VERSION,
     ) {
@@ -2624,7 +2636,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if let Some(registration) = registration {
         println!("Item collection patch: {}", registration.output_mod);
     }
-    println!("No cosmetic dependencies were extracted or modified.");
+    println!("No cosmetic or dependency assets were extracted; the FBMOD contains only the item collection override.");
     Ok(())
 }
 
