@@ -55,8 +55,7 @@ The existing Rust project already includes:
 - Resource, MeshSet, and texture inspection.
 - FBMOD generation and donor asset probing.
 - JSON, DOT, and text reporting.
-
-The next major steps are dual-installation support, cross-installation dependency resolution, structural asset comparison, extraction of missing or modified assets, and collection/bundle integration.
+- Source item-collection discovery and a generated ReSkate collection-registration patch.
 
 ## Important design principles
 
@@ -82,5 +81,11 @@ The command writes:
 - `source_graph.json/.dot` and `source_graph_summary.txt`: the source cosmetic's dependency graph.
 - `donor_graph.json/.dot` and `donor_graph_summary.txt`: the ReSkate donor's dependency graph.
 - `backport_comparison.json` and `backport_comparison.txt`: source dependencies and the ReSkate matches or missing references found so far.
+- `item_collection_registration.json` and `item_collection_registration.txt`: the source collection membership, the matched ReSkate collection, the copied import GUIDs, and the resulting import-table index.
+- `item_collection_registration.fbmod`: a standalone EBX override for the ReSkate item collection.
 
-This is an investigation pass only. It does not extract, clone, rewrite, or package game assets. Exact EBX paths and identifiers are used for direct matches. Same-name resource matches and donor MeshSet structural signatures are reported as leads, not confirmed replacements. EBX field-level and resource/chunk payload equivalence checks remain future work.
+For registration, the tool scans source EBXs for an `Items` array that references the selected cosmetic. It takes the source collection's external-reference class GUID and the cosmetic's file GUID, finds the corresponding ReSkate collection by exact path (or a unique same-basename/root-type match), appends the import and external pointer, and writes the modified collection as an FBMOD. Existing array entries and their order are preserved. If the collection or its counterpart is ambiguous, or the array does not have the expected direct external-pointer layout, the tool reports the reason and does not guess.
+
+The generated FBMOD contains only the item-collection EBX override. It does not yet include the cosmetic or its missing dependencies, so it is a registration component for the eventual combined backport, not a complete playable cosmetic mod. The EBX and FBMOD payloads are read back and checked after writing.
+
+Exact EBX paths and identifiers are used for direct dependency matches. Same-name resource matches and donor MeshSet structural signatures are reported as leads, not confirmed replacements. EBX field-level and resource/chunk payload equivalence checks remain future work.
