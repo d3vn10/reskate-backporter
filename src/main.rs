@@ -2709,7 +2709,7 @@ fn bundle_ref_hash(value: &str) -> u64 {
 }
 
 fn normalize_bundle_name(value: &str) -> String {
-    value.replace('\\\\', "/").trim_matches('/').to_ascii_lowercase()
+    value.replace('\\', "/").trim_matches('/').to_ascii_lowercase()
 }
 
 fn merge_bundle_ref_table(
