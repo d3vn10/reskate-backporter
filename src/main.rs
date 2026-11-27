@@ -2656,7 +2656,6 @@ fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView
     let expected_payload = lookups.checked_add(usize::try_from(count)?.saturating_mul(16));
     let relocation_version = table_u32(data, 92)?;
     let invalid = pool != 128 || bundles <= pool || lookups <= bundles
-        || bundles % 16 != 0 || lookups % 16 != 0
         || relocation_version != 1 || count > 200_000 || bundle_count < 2 || bundle_count > 100_000
         || expected_lookups != Some(lookups) || expected_payload != Some(payload);
     if invalid {
