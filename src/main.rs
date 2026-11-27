@@ -3076,14 +3076,14 @@ fn load_reskate_item_collection(
         }
     }
 
-    match by_guid.into_values().collect::<Vec<_>>().as_mut_slice() {
-        [only] => Ok(only.clone()),
-        [] => Err(format!(
+    let mut candidates: Vec<_> = by_guid.into_values().collect();
+    match candidates.len() {
+        1 => Ok(candidates.remove(0)),
+        0 => Err(format!(
             "Could not find the required ReSkate item collection {RESKATE_ITEM_COLLECTION} (root type DelMarItemCollectionAsset)."
         ).into()),
-        candidates => Err(format!(
-            "The ReSkate item collection {RESKATE_ITEM_COLLECTION} resolved to {} distinct EBX assets; refusing to choose.",
-            candidates.len()
+        count => Err(format!(
+            "The ReSkate item collection {RESKATE_ITEM_COLLECTION} resolved to {count} distinct EBX assets; refusing to choose."
         ).into()),
     }
 }
