@@ -2145,6 +2145,305 @@ fn compare_source_graph(
     comparisons
 }
 
+
+#[derive(Serialize)]
+struct ItemCollectionRegistration {
+    source_collection: String,
+    reskate_collection: String,
+    source_collection_file_guid: String,
+    reskate_collection_file_guid: String,
+    item_path: String,
+    item_file_guid: String,
+    item_class_guid: String,
+    import_index: usize,
+    appended: bool,
+    output_mod: String,
+}
+
+fn collect_external_indices(value: &Value, indices: &mut Vec<usize>) {
+    match value {
+        Value::Pointer(Pointer::External(index)) => indices.push(*index),
+        Value::Object(object) => {
+            for field in &object.fields {
+                collect_external_indices(&field.value, indices);
+            }
+        }
+        Value::Array(items, _) => {
+            for item in items {
+                collect_external_indices(item, indices);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn items_array_instance_indices(document: &Document) -> Vec<usize> {
+    document.instances.iter().enumerate().filter_map(|(index, instance)| {
+        let object = instance.object.as_ref()?;
+        matches!(object.field("Items"), Some(Value::Array(_, _))).then_some(index)
+    }).collect()
+}
+
+fn find_source_item_collections(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    item_file_guid: &[u8; 16],
+) -> Result<Vec<(LocatedAsset, Document, usize, usize)>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    let mut seen_locations = BTreeSet::new();
+    let mut seen_documents = BTreeSet::new();
+
+    for locations in index.by_name.values() {
+        for location in locations {
+            if !seen_locations.insert(location.entry.name.to_ascii_lowercase()) {
+                continue;
+            }
+            let size = usize::try_from(location.entry.size)?;
+            let bytes = match source.payload(location.entry.file, size) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let document = match ebx::read(&bytes) {
+                Ok(document) => document,
+                Err(_) => continue,
+            };
+            if !seen_documents.insert(document.file_guid) {
+                continue;
+            }
+
+            for instance_index in items_array_instance_indices(&document) {
+                let Some(object) = document.instances.get(instance_index).and_then(|instance| instance.object.as_ref()) else {
+                    continue;
+                };
+                let Some(Value::Array(items, _)) = object.field("Items") else {
+                    continue;
+                };
+                let mut referenced_imports = Vec::new();
+                for item in items {
+                    collect_external_indices(item, &mut referenced_imports);
+                }
+                referenced_imports.sort_unstable();
+                referenced_imports.dedup();
+
+                for import_index in referenced_imports {
+                    let Some(import) = document.imports.get(import_index) else { continue };
+                    if import.file_guid == *item_file_guid {
+                        found.push((
+                            LocatedAsset { entry: location.entry.clone() },
+                            document.clone(),
+                            instance_index,
+                            import_index,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn load_collection_counterpart(
+    source_collection: &LocatedAsset,
+    source_document: &Document,
+    reskate_source: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+) -> Result<(LocatedAsset, Document), Box<dyn Error>> {
+    let exact = load_target_candidates(reskate_source, reskate_index, &source_collection.entry.name)?;
+    let mut candidates = Vec::new();
+    for found in exact {
+        if found.document.root_type == source_document.root_type {
+            candidates.push((LocatedAsset { entry: found.entry }, found.document));
+        }
+    }
+
+    if candidates.is_empty() {
+        let basename = source_collection.entry.name.rsplit('/').next().unwrap_or(&source_collection.entry.name).to_ascii_lowercase();
+        if let Some(locations) = reskate_index.by_basename.get(&basename) {
+            let mut seen = BTreeSet::new();
+            for location in locations {
+                let size = usize::try_from(location.entry.size)?;
+                let Ok(bytes) = reskate_source.payload(location.entry.file, size) else { continue };
+                let Ok(document) = ebx::read(&bytes) else { continue };
+                if document.root_type == source_document.root_type && seen.insert(document.file_guid) {
+                    candidates.push((LocatedAsset { entry: location.entry.clone() }, document));
+                }
+            }
+        }
+    }
+
+    match candidates.len() {
+        1 => Ok(candidates.remove(0)),
+        0 => Err(format!(
+            "Could not find a ReSkate counterpart for item collection {} (root type {}).",
+            source_collection.entry.name, source_document.root_type
+        ).into()),
+        count => Err(format!(
+            "Item collection counterpart is ambiguous: {count} ReSkate EBXs match {} and root type {}.",
+            source_collection.entry.name, source_document.root_type
+        ).into()),
+    }
+}
+
+fn append_item_to_collection(
+    collection: &mut Document,
+    instance_index: usize,
+    item_file_guid: [u8; 16],
+    item_class_guid: [u8; 16],
+) -> Result<(usize, bool), Box<dyn Error>> {
+    let existing: Vec<(usize, [u8; 16])> = collection.imports.iter().enumerate()
+        .filter(|(_, import)| import.file_guid == item_file_guid)
+        .map(|(index, import)| (index, import.class_guid))
+        .collect();
+
+    let import_index = match existing.as_slice() {
+        [] => {
+            collection.imports.push(ebx::ImportReference {
+                file_guid: item_file_guid,
+                class_guid: item_class_guid,
+            });
+            collection.imports.len() - 1
+        }
+        [(index, class_guid)] if *class_guid == item_class_guid => *index,
+        _ => return Err("The ReSkate collection already has conflicting imports for this item GUID.".into()),
+    };
+
+    let instance = collection.instances.get_mut(instance_index).ok_or("Item collection instance index is invalid")?;
+    let object = instance.object.as_mut().ok_or("Item collection instance has no decoded object")?;
+    let Some(Value::Array(items, _)) = object.field_mut("Items") else {
+        return Err("The item collection's Items field is not an array.".into());
+    };
+
+    let already_registered = items.iter().any(|item| {
+        let mut indices = Vec::new();
+        collect_external_indices(item, &mut indices);
+        indices.into_iter().any(|index| index == import_index)
+    });
+    if already_registered {
+        return Ok((import_index, false));
+    }
+
+    // The collection stores its entries as external EBX pointers. Preserve the array's
+    // existing hash and order, and append one pointer to the newly added import.
+    if items.iter().any(|item| !matches!(item, Value::Pointer(Pointer::External(_)))) {
+        return Err("The Items array is not a direct array of external EBX pointers; refusing to alter an unknown element layout.".into());
+    }
+    items.push(Value::Pointer(Pointer::External(import_index)));
+    Ok((import_index, true))
+}
+
+fn write_item_collection_patch(
+    output: &Path,
+    game_version: u32,
+    collection_location: &LocatedAsset,
+    collection: &Document,
+    item_path: &str,
+    item_file_guid: [u8; 16],
+    item_class_guid: [u8; 16],
+    import_index: usize,
+    appended: bool,
+) -> Result<(), Box<dyn Error>> {
+    let encoded = ebx::write(collection)?;
+    let decoded = ebx::read(&encoded)?;
+    if decoded.imports.get(import_index).is_none_or(|import| {
+        import.file_guid != item_file_guid || import.class_guid != item_class_guid
+    }) {
+        return Err("Item collection EBX read-back validation failed for its new import.".into());
+    }
+
+    let mut m = blank_mod(
+        &format!("Item collection registration - {item_path}"),
+        "ReSkate Backporter",
+        game_version,
+    );
+    let payload_index = m.add_payload(&encoded)?;
+    m.entries.push(Entry {
+        name: collection_location.entry.name.clone(),
+        stored: Some(Stored {
+            index: payload_index,
+            size: u64::try_from(encoded.len())?,
+            flags: 0,
+            handler: 0,
+            user: String::new(),
+        }),
+        bundles: vec![bundle_hash(&collection_location.entry.bundle)],
+        body: Body::Ebx,
+    });
+
+    let bytes = fbmod::write(&m)?;
+    let parsed = fbmod::read(&bytes)?;
+    let stored_index = parsed.entries.last()
+        .and_then(|entry| entry.stored.as_ref())
+        .map(|stored| stored.index)
+        .ok_or("Item collection patch FBMOD has no stored payload")?;
+    if parsed.payload(stored_index, None)? != encoded {
+        return Err("Item collection patch FBMOD payload did not round-trip byte-for-byte.".into());
+    }
+    fs::write(output, bytes)?;
+    Ok(())
+}
+
+fn register_source_item_in_reskate_collection(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    source_item: &FoundAsset,
+    output_dir: &Path,
+    game_version: u32,
+) -> Result<ItemCollectionRegistration, Box<dyn Error>> {
+    let collections = find_source_item_collections(source, source_index, &source_item.document.file_guid)?;
+    if collections.len() != 1 {
+        return Err(format!(
+            "Expected exactly one source item collection containing {}, found {}. Refusing to choose.",
+            source_item.entry.name, collections.len()
+        ).into());
+    }
+    let (source_location, source_collection, source_instance_index, source_import_index) = collections.into_iter().next().unwrap();
+    let source_import = *source_collection.imports.get(source_import_index).ok_or("Source collection import index is invalid")?;
+    let (reskate_location, mut reskate_collection) = load_collection_counterpart(
+        &source_location, &source_collection, reskate, reskate_index,
+    )?;
+    let target_items = items_array_instance_indices(&reskate_collection);
+    if target_items.len() != 1 {
+        return Err(format!(
+            "Expected one Items array in ReSkate collection {}, found {}.",
+            reskate_location.entry.name, target_items.len()
+        ).into());
+    }
+
+    let (import_index, appended) = append_item_to_collection(
+        &mut reskate_collection,
+        target_items[0],
+        source_item.document.file_guid,
+        source_import.class_guid,
+    )?;
+    let patch_path = output_dir.join("item_collection_registration.fbmod");
+    write_item_collection_patch(
+        &patch_path,
+        game_version,
+        &reskate_location,
+        &reskate_collection,
+        &source_item.entry.name,
+        source_item.document.file_guid,
+        source_import.class_guid,
+        import_index,
+        appended,
+    )?;
+
+    Ok(ItemCollectionRegistration {
+        source_collection: source_location.entry.name,
+        reskate_collection: reskate_location.entry.name,
+        source_collection_file_guid: guid_text(&source_collection.file_guid),
+        reskate_collection_file_guid: guid_text(&reskate_collection.file_guid),
+        item_path: source_item.entry.name.clone(),
+        item_file_guid: guid_text(&source_item.document.file_guid),
+        item_class_guid: guid_text(&source_import.class_guid),
+        import_index,
+        appended,
+        output_mod: patch_path.display().to_string(),
+    })
+}
+
 fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if args.len() != 6 {
         return Err(
@@ -2201,6 +2500,30 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     fs::write(output_dir.join("donor_graph.dot"), graph_to_dot(&donor_graph))?;
     fs::write(output_dir.join("donor_graph_summary.txt"), graph_summary(&donor_graph))?;
 
+    let registration = match register_source_item_in_reskate_collection(
+        &source, &source_index, &reskate, &reskate_index, &source_found[0], &output_dir, GAME_VERSION,
+    ) {
+        Ok(registration) => {
+            fs::write(output_dir.join("item_collection_registration.json"), serde_json::to_vec_pretty(&registration)?)?;
+            let mut summary = String::new();
+            let _ = writeln!(summary, "Source collection: {}", registration.source_collection);
+            let _ = writeln!(summary, "ReSkate collection: {}", registration.reskate_collection);
+            let _ = writeln!(summary, "Item: {}", registration.item_path);
+            let _ = writeln!(summary, "File GUID: {}", registration.item_file_guid);
+            let _ = writeln!(summary, "Class GUID: {}", registration.item_class_guid);
+            let _ = writeln!(summary, "Import index: {}", registration.import_index);
+            let _ = writeln!(summary, "Appended new array entry: {}", registration.appended);
+            let _ = writeln!(summary, "FBMOD: {}", registration.output_mod);
+            fs::write(output_dir.join("item_collection_registration.txt"), summary)?;
+            Some(registration)
+        }
+        Err(error) => {
+            fs::write(output_dir.join("item_collection_registration.txt"), format!("Registration patch not generated: {error}\n"))?;
+            eprintln!("Item collection registration was not generated: {error}");
+            None
+        }
+    };
+
     let comparisons = compare_source_graph(&source_graph, &reskate_index, &reskate, &donor_graph);
     let report = CompareReport {
         source_item: source_item.clone(),
@@ -2250,7 +2573,10 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     println!("JSON:   {}", output_dir.join("backport_comparison.json").display());
     println!("Source graph: {}", output_dir.join("source_graph.json").display());
     println!("Donor graph:  {}", output_dir.join("donor_graph.json").display());
-    println!("No game assets were extracted or modified.");
+    if let Some(registration) = registration {
+        println!("Item collection patch: {}", registration.output_mod);
+    }
+    println!("No cosmetic dependencies were extracted or modified.");
     Ok(())
 }
 
