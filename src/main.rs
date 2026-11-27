@@ -2199,8 +2199,8 @@ fn project_skip(data: &[u8], at: &mut usize, size: usize) -> Result<(), Box<dyn 
 
 fn project_read_string(data: &[u8], at: &mut usize) -> Result<String, Box<dyn Error>> {
     let length = usize::try_from(project_read_u32(data, at)?)?;
-    let bytes = data.get(*at..at.checked_add(length).ok_or("FBPROJECT string length overflow")?)
-        .ok_or("Truncated FBPROJECT string")?;
+    let end = (*at).checked_add(length).ok_or("FBPROJECT string length overflow")?;
+    let bytes = data.get(*at..end).ok_or("Truncated FBPROJECT string")?;
     *at += length;
     Ok(std::str::from_utf8(bytes)?.to_owned())
 }
@@ -2721,6 +2721,7 @@ fn build_bundle_ref_table_project_asset(
 fn build_project_assets(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
     graph: &DependencyGraph,
     collection_location: &LocatedAsset,
@@ -3129,6 +3130,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let project_assets = build_project_assets(
         &source,
         &source_index,
+        &reskate,
         &reskate_index,
         &source_graph,
         &collection_location,
@@ -3137,6 +3139,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     )?;
     let project_stem = source_item.rsplit('/').next().unwrap_or("backported_cosmetic");
     let project_path = output_dir.join(format!("{project_stem}.fbproject"));
+    if project_path.exists() { fs::remove_file(&project_path)?; }
     write_fbproject(&project_path, project_stem, &project_assets)?;
     registration.output_project = project_path.display().to_string();
 
