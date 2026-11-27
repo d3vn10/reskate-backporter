@@ -68,6 +68,22 @@ The existing Rust project already includes:
 
 The intended result is an automated cosmetic backporting workflow, not just a dependency scanner or asset extraction utility.
 
+## Inspecting the BundleRefTable
+
+Use this command when `compare` fails while parsing `cas_main_bundlereftable`. It extracts the table from both installations without requiring the current table parser to accept the layout:
+
+```powershell
+cargo run --release -- inspect-bundlereftable "G:\\UpdatedGame\\Data" "G:\\ReSkate\\Data" "G:\\UpdatedGame\\oo2core_9_win64.dll" ".\\bundle-ref-inspection"
+```
+
+It writes these files for each installation:
+
+- `source_cas_main_bundlereftable.res` / `reskate_cas_main_bundlereftable.res`: exact decoded resource payloads.
+- Matching `.meta` files: the 16-byte resource metadata.
+- Matching `.txt` files: resource location, raw header values, candidate section offsets/counts, raw 8-byte bundle-section entries, lookup rows, token decode attempts, and relocation trailer.
+
+The raw `.res` and `.meta` files are the authoritative evidence. The text dump deliberately labels section interpretations as candidates because the Skate table layout is still being verified. Send all six files when reporting a parser failure so the source and ReSkate layouts can be compared directly.
+
 ## Comparing a source cosmetic against a ReSkate donor
 
 The `compare` command traces one cosmetic from the source installation and one donor cosmetic from ReSkate, then checks the source dependency graph against the full ReSkate asset index.
