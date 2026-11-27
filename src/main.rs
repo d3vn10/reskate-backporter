@@ -2190,14 +2190,10 @@ fn find_source_item_collections(
     item_file_guid: &[u8; 16],
 ) -> Result<Vec<(LocatedAsset, Document, usize, usize)>, Box<dyn Error>> {
     let mut found = Vec::new();
-    let mut seen_locations = BTreeSet::new();
     let mut seen_documents = BTreeSet::new();
 
     for locations in index.by_name.values() {
         for location in locations {
-            if !seen_locations.insert(location.entry.name.to_ascii_lowercase()) {
-                continue;
-            }
             let size = usize::try_from(location.entry.size)?;
             let bytes = match source.payload(location.entry.file, size) {
                 Ok(bytes) => bytes,
@@ -2231,7 +2227,6 @@ fn find_source_item_collections(
                         found.push((
                             LocatedAsset { entry: location.entry.clone() },
                             document.clone(),
-                            instance_index,
                             import_index,
                         ));
                     }
@@ -2295,16 +2290,16 @@ fn append_item_to_collection(
         .map(|(index, import)| (index, import.class_guid))
         .collect();
 
-    let import_index = match existing.as_slice() {
-        [] => {
-            collection.imports.push(ebx::ImportReference {
-                file_guid: item_file_guid,
-                class_guid: item_class_guid,
-            });
-            collection.imports.len() - 1
-        }
-        [(index, class_guid)] if *class_guid == item_class_guid => *index,
-        _ => return Err("The ReSkate collection already has conflicting imports for this item GUID.".into()),
+    let import_index = if existing.is_empty() {
+        collection.imports.push(ebx::ImportReference {
+            file_guid: item_file_guid,
+            class_guid: item_class_guid,
+        });
+        collection.imports.len() - 1
+    } else if existing.iter().all(|(_, class_guid)| *class_guid == item_class_guid) {
+        existing[0].0
+    } else {
+        return Err("The ReSkate collection already has conflicting imports for this item GUID.".into());
     };
 
     let instance = collection.instances.get_mut(instance_index).ok_or("Item collection instance index is invalid")?;
@@ -2348,6 +2343,21 @@ fn write_item_collection_patch(
         import.file_guid != item_file_guid || import.class_guid != item_class_guid
     }) {
         return Err("Item collection EBX read-back validation failed for its new import.".into());
+    }
+    let array_instances = items_array_instance_indices(&decoded);
+    if array_instances.len() != 1 {
+        return Err("Item collection EBX read-back validation found an unexpected number of Items arrays.".into());
+    }
+    let decoded_object = decoded.instances[array_instances[0]].object.as_ref().ok_or("Decoded Items instance has no object")?;
+    let Some(Value::Array(decoded_items, _)) = decoded_object.field("Items") else {
+        return Err("Decoded Items field is not an array.".into());
+    };
+    if !decoded_items.iter().any(|item| {
+        let mut indices = Vec::new();
+        collect_external_indices(item, &mut indices);
+        indices.contains(&import_index)
+    }) {
+        return Err("Item collection EBX read-back validation could not find the appended external reference.".into());
     }
 
     let mut m = blank_mod(
@@ -2398,7 +2408,7 @@ fn register_source_item_in_reskate_collection(
             source_item.entry.name, collections.len()
         ).into());
     }
-    let (source_location, source_collection, source_instance_index, source_import_index) = collections.into_iter().next().unwrap();
+    let (source_location, source_collection, source_import_index) = collections.into_iter().next().unwrap();
     let source_import = *source_collection.imports.get(source_import_index).ok_or("Source collection import index is invalid")?;
     let (reskate_location, mut reskate_collection) = load_collection_counterpart(
         &source_location, &source_collection, reskate, reskate_index,
