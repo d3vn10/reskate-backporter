@@ -2698,6 +2698,13 @@ fn build_project_assets(
         }
     }
 
+    if let Some(bundle_table) = build_bundle_ref_table_project_asset(
+        source, source_index, &Source { folder: reskate.folder, base: reskate.base, oodle: reskate.oodle },
+        reskate_index, graph,
+    )? {
+        assets.push(bundle_table);
+    }
+
     let collection_bytes = ebx::write(collection)?;
     let mut collection_bundles: Vec<String> = reskate_index.by_name
         .get(&collection_location.entry.name.to_ascii_lowercase())
