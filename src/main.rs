@@ -3105,7 +3105,7 @@ fn append_item_to_collection(
     instance_index: usize,
     item_file_guid: [u8; 16],
     item_class_guid: [u8; 16],
-) -> Result<(usize, bool), Box<dyn Error>> {
+) -> Result<(usize, usize, bool), Box<dyn Error>> {
     let existing: Vec<(usize, [u8; 16])> = collection.imports.iter().enumerate()
         .filter(|(_, import)| import.file_guid == item_file_guid)
         .map(|(index, import)| (index, import.class_guid))
