@@ -2568,6 +2568,7 @@ struct BundleRefTableView {
     bundles: usize,
     payload: usize,
     bundle_bytes: Vec<u8>,
+    bundle_names: Vec<String>,
     rows: Vec<BundleRefRow>,
     presets: BTreeMap<String, u32>,
 }
@@ -2659,6 +2660,17 @@ fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView
         return Err("Bundle-reference table layout or counts differ from the supported format.".into());
     }
 
+    let mut bundle_names = Vec::with_capacity(usize::try_from(bundle_count)?);
+    for index in 0..usize::try_from(bundle_count)? {
+        let at = bundles + index * 8;
+        let token = table_u32(data, at)?;
+        let name = bundle_ref_text(data, pool, bundles, token, 0)?;
+        if name.is_empty() {
+            return Err(format!("Bundle-reference table contains an empty bundle name at index {index}.").into());
+        }
+        bundle_names.push(name);
+    }
+
     let mut rows = Vec::with_capacity(usize::try_from(count)?);
     let mut presets = BTreeMap::new();
     let mut previous_hash = None;
@@ -2683,6 +2695,7 @@ fn parse_bundle_ref_table(data: &[u8], meta: &[u8]) -> Result<BundleRefTableView
         bundles,
         payload,
         bundle_bytes: data[bundles..lookups].to_vec(),
+        bundle_names,
         rows,
         presets,
     })
@@ -2695,6 +2708,10 @@ fn bundle_ref_hash(value: &str) -> u64 {
     })
 }
 
+fn normalize_bundle_name(value: &str) -> String {
+    value.replace('\\\\', "/").trim_matches('/').to_ascii_lowercase()
+}
+
 fn merge_bundle_ref_table(
     base_data: &[u8],
     base_meta: &[u8],
@@ -2704,12 +2721,16 @@ fn merge_bundle_ref_table(
 ) -> Result<(Vec<u8>, Vec<u8>, usize), Box<dyn Error>> {
     let base = parse_bundle_ref_table(base_data, base_meta)?;
     let source = parse_bundle_ref_table(source_data, source_meta)?;
-    if base.bundle_bytes != source.bundle_bytes {
-        return Err("The source and ReSkate bundle-reference tables have different bundle lists; cannot safely merge preset registrations.".into());
-    }
-    for (path, bundle) in &base.presets {
-        if source.presets.get(path) != Some(bundle) {
-            return Err(format!("The source bundle-reference table moves or drops existing ReSkate preset {path}.").into());
+
+    // Build a name-based translation because source and ReSkate bundle indices are
+    // installation-specific. Never copy a source index directly into ReSkate's table.
+    let mut reskate_bundle_indices = BTreeMap::new();
+    for (index, name) in base.bundle_names.iter().enumerate() {
+        let key = normalize_bundle_name(name);
+        if let Some(previous) = reskate_bundle_indices.insert(key.clone(), index as u32) {
+            return Err(format!(
+                "ReSkate bundle-reference table has ambiguous bundle name {name} at indices {previous} and {index}."
+            ).into());
         }
     }
 
@@ -2720,11 +2741,24 @@ fn merge_bundle_ref_table(
     let mut unique_required = BTreeSet::new();
     for path in required_presets {
         if !unique_required.insert(path.clone()) { continue; }
-        let bundle = *source.presets.get(path)
+        let source_index = *source.presets.get(path)
             .ok_or_else(|| format!("Source bundle-reference table has no registration for appearance preset {path}"))?;
-        if base.presets.get(path).is_some_and(|existing| *existing == bundle) { continue; }
+        let source_bundle_name = source.bundle_names.get(source_index as usize)
+            .ok_or_else(|| format!(
+                "Source preset {path} refers to invalid bundle index {source_index}."
+            ))?;
+        let target_bundle = *reskate_bundle_indices.get(&normalize_bundle_name(source_bundle_name))
+            .ok_or_else(|| format!(
+                "No ReSkate bundle matches source bundle {source_bundle_name} assigned to appearance preset {path}."
+            ))?;
+
+        if base.presets.get(path).is_some_and(|existing| *existing == target_bundle) { continue; }
         if base.presets.contains_key(path) {
-            return Err(format!("ReSkate already registers {path} in a different bundle.").into());
+            return Err(format!(
+                "ReSkate already registers {path} in a different bundle (ReSkate assignment: {}, source-equivalent assignment: {}).",
+                base.bundle_names.get(*base.presets.get(path).unwrap() as usize).map(String::as_str).unwrap_or("<invalid>"),
+                source_bundle_name
+            ).into());
         }
         let full_hash = bundle_ref_hash(path);
         if hashes.contains(&full_hash) {
@@ -2747,10 +2781,10 @@ fn merge_bundle_ref_table(
         pool.resize(descriptor_at + growth, 0);
         table_put_u32(&mut pool, descriptor_at, u32::MAX)?;
         pool[descriptor_at + 4..descriptor_at + 4 + length].copy_from_slice(path.as_bytes());
-        rows.push(BundleRefRow { hash: full_hash, bundle, token });
+        rows.push(BundleRefRow { hash: full_hash, bundle: target_bundle, token });
         hashes.insert(full_hash);
         if add_leaf {
-            rows.push(BundleRefRow { hash: leaf_hash, bundle, token });
+            rows.push(BundleRefRow { hash: leaf_hash, bundle: target_bundle, token });
             hashes.insert(leaf_hash);
         }
         added += 1;
@@ -2784,8 +2818,25 @@ fn merge_bundle_ref_table(
     table_put_u32(&mut output_meta, 0, u32::try_from(new_payload)?)?;
     let verified = parse_bundle_ref_table(&output, &output_meta)?;
     for path in &unique_required {
-        if !verified.presets.contains_key(path) {
-            return Err(format!("Merged bundle-reference table did not retain preset {path}.").into());
+        let expected = if let Some(existing) = base.presets.get(path) {
+            *existing
+        } else {
+            let source_index = *source.presets.get(path)
+                .ok_or_else(|| format!("Source bundle-reference table has no registration for appearance preset {path}"))?;
+            let source_name = source.bundle_names.get(source_index as usize)
+                .ok_or_else(|| format!("Source preset {path} refers to invalid bundle index {source_index}"))?;
+            *reskate_bundle_indices.get(&normalize_bundle_name(source_name))
+                .ok_or_else(|| format!("No ReSkate bundle matches source bundle {source_name} assigned to appearance preset {path}"))?
+        };
+        if verified.presets.get(path) != Some(&expected) {
+            return Err(format!("Merged bundle-reference table has an incorrect bundle assignment for preset {path}.").into());
+        }
+    }
+    // The output is based on ReSkate's original rows. Explicitly verify every
+    // pre-existing ReSkate registration retained its original bundle index.
+    for (path, original_bundle) in &base.presets {
+        if verified.presets.get(path) != Some(original_bundle) {
+            return Err(format!("Merged bundle-reference table changed existing ReSkate registration {path}.").into());
         }
     }
     Ok((output, output_meta, added))
