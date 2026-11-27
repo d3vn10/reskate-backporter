@@ -82,6 +82,7 @@ The command writes:
 - `donor_graph.json/.dot` and `donor_graph_summary.txt`: the ReSkate donor's dependency graph.
 - `backport_comparison.json` and `backport_comparison.txt`: source dependencies and the ReSkate matches or missing references found so far.
 - `item_collection_registration.json` and `item_collection_registration.txt`: the source collection membership, the matched ReSkate collection, the copied import GUIDs, and the resulting import-table index.
+- `item_collection_imports.txt`: the complete ReSkate collection import table after registration, including each entry's asset path, class GUID, and file GUID.
 - `item_collection_registration.fbmod`: a standalone EBX override for the ReSkate item collection.
 
 For registration, the tool scans source EBXs for an `Items` array that references the selected cosmetic. It takes the source collection's external-reference class GUID and the cosmetic's file GUID, finds the corresponding ReSkate collection by exact path (or a unique same-basename/root-type match), appends the import and external pointer, and writes the modified collection as an FBMOD. Existing array entries and their order are preserved. If the collection or its counterpart is ambiguous, or the array does not have the expected direct external-pointer layout, the tool reports the reason and does not guess.
