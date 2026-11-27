@@ -2642,8 +2642,17 @@ fn merge_bundle_ref_table(
     table_put_u64(&mut output, 8, u64::try_from(new_lookups)?)?;
     table_put_u64(&mut output, 24, u64::try_from(new_bundles)?)?;
     table_put_u32(&mut output, 72, u32::try_from(rows.len())?)?;
+    if output.len() > 8 * 1024 * 1024 || rows.len() > 200_000 {
+        return Err("Merged bundle-reference table exceeds the supported size or row limit.".into());
+    }
     let mut output_meta = base_meta.to_vec();
     table_put_u32(&mut output_meta, 0, u32::try_from(new_payload)?)?;
+    let verified = parse_bundle_ref_table(&output, &output_meta)?;
+    for path in &unique_required {
+        if !verified.presets.contains_key(path) {
+            return Err(format!("Merged bundle-reference table did not retain preset {path}.").into());
+        }
+    }
     Ok((output, output_meta, added))
 }
 
@@ -3122,6 +3131,10 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         if path.exists() { fs::remove_file(path)?; }
     }
 
+    let project_stem = source_item.rsplit('/').next().unwrap_or("backported_cosmetic");
+    let project_path = output_dir.join(format!("{project_stem}.fbproject"));
+    if project_path.exists() { fs::remove_file(&project_path)?; }
+
     let (mut registration, collection_location, collection_document) =
         register_source_item_in_reskate_collection(
             &source, &source_index, &reskate, &reskate_index, &source_found[0],
@@ -3137,9 +3150,6 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &collection_document,
         &source_item,
     )?;
-    let project_stem = source_item.rsplit('/').next().unwrap_or("backported_cosmetic");
-    let project_path = output_dir.join(format!("{project_stem}.fbproject"));
-    if project_path.exists() { fs::remove_file(&project_path)?; }
     write_fbproject(&project_path, project_stem, &project_assets)?;
     registration.output_project = project_path.display().to_string();
 
