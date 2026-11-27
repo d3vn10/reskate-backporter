@@ -1650,6 +1650,12 @@ struct NewItemRecord {
 }
 
 #[derive(Serialize)]
+struct RemovedItemRecord {
+    path: String,
+    older_build_locations: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct DiscoveryReport {
     source_data: String,
     reskate_data: String,
@@ -1658,7 +1664,7 @@ struct DiscoveryReport {
     new_item_count: usize,
     new_items: Vec<NewItemRecord>,
     removed_item_count: usize,
-    removed_items: Vec<NewItemRecord>,
+    removed_items: Vec<RemovedItemRecord>,
 }
 
 fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
@@ -1747,9 +1753,9 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
                 )
             })
             .collect();
-        removed_items.push(NewItemRecord {
+        removed_items.push(RemovedItemRecord {
             path: path.clone(),
-            source_locations: locations,
+            older_build_locations: locations,
         });
     }
 
