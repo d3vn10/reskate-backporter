@@ -3110,42 +3110,47 @@ fn append_item_to_collection(
         .filter(|(_, import)| import.file_guid == item_file_guid)
         .map(|(index, import)| (index, import.class_guid))
         .collect();
-
-    let import_index = if existing.is_empty() {
-        collection.imports.push(ebx::ImportReference {
-            file_guid: item_file_guid,
-            class_guid: item_class_guid,
-        });
-        collection.imports.len() - 1
-    } else if existing.iter().all(|(_, class_guid)| *class_guid == item_class_guid) {
-        existing[0].0
-    } else {
-        return Err("The ReSkate collection already has conflicting imports for this item GUID.".into());
-    };
-
-    let instance = collection.instances.get_mut(instance_index).ok_or("Item collection instance index is invalid")?;
-    let object = instance.object.as_mut().ok_or("Item collection instance has no decoded object")?;
-    let Some(Value::Array(items, _)) = object.field_mut("Items") else {
-        return Err("The item collection's Items field is not an array.".into());
-    };
-
-    let existing_position = items.iter().position(|item| {
-        let mut indices = Vec::new();
-        collect_external_indices(item, &mut indices);
-        indices.into_iter().any(|index| index == import_index)
-    });
-    if let Some(array_index) = existing_position {
-        return Ok((import_index, array_index, false));
+    if existing.iter().any(|(_, class_guid)| *class_guid != item_class_guid) {
+        return Err("The ReSkate collection already has a conflicting class GUID for this item file GUID.".into());
     }
 
-    // The collection stores its entries as external EBX pointers. Preserve the array's
-    // existing hash and order, and append one pointer to the newly added import.
+    let instance = collection.instances.get(instance_index).ok_or("Item collection instance index is invalid")?;
+    let object = instance.object.as_ref().ok_or("Item collection instance has no decoded object")?;
+    let Some(Value::Array(items, _)) = object.field("Items") else {
+        return Err("The item collection's Items field is not an array.".into());
+    };
     if items.iter().any(|item| !matches!(
         item,
         Value::Pointer(Pointer::External(_)) | Value::Pointer(Pointer::Null)
     )) {
         return Err("The Items array contains a non-external pointer or non-pointer value; refusing to alter an unknown element layout.".into());
     }
+
+    // Reuse an existing import that the array already points to, if one exists.
+    // This keeps reruns idempotent even if the import table contains duplicate rows.
+    for (import_index, _) in &existing {
+        if let Some(array_index) = items.iter().position(|item| {
+            matches!(item, Value::Pointer(Pointer::External(index)) if index == import_index)
+        }) {
+            return Ok((*import_index, array_index, false));
+        }
+    }
+
+    let import_index = if let Some((index, _)) = existing.first() {
+        *index
+    } else {
+        collection.imports.push(ebx::ImportReference {
+            file_guid: item_file_guid,
+            class_guid: item_class_guid,
+        });
+        collection.imports.len() - 1
+    };
+
+    let instance = collection.instances.get_mut(instance_index).ok_or("Item collection instance index is invalid")?;
+    let object = instance.object.as_mut().ok_or("Item collection instance has no decoded object")?;
+    let Some(Value::Array(items, _)) = object.field_mut("Items") else {
+        return Err("The item collection's Items field changed while appending its item.".into());
+    };
     let array_index = items.len();
     items.push(Value::Pointer(Pointer::External(import_index)));
     Ok((import_index, array_index, true))
