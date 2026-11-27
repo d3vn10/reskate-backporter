@@ -2245,12 +2245,14 @@ fn load_collection_counterpart(
     reskate_index: &GlobalAssetIndex,
 ) -> Result<(LocatedAsset, Document), Box<dyn Error>> {
     let exact = load_target_candidates(reskate_source, reskate_index, &source_collection.entry.name)?;
-    let mut candidates = Vec::new();
+    let mut exact_by_guid = BTreeMap::new();
     for found in exact {
         if found.document.root_type == source_document.root_type {
-            candidates.push((LocatedAsset { entry: found.entry }, found.document));
+            exact_by_guid.entry(found.document.file_guid)
+                .or_insert((LocatedAsset { entry: found.entry }, found.document));
         }
     }
+    let mut candidates: Vec<(LocatedAsset, Document)> = exact_by_guid.into_values().collect();
 
     if candidates.is_empty() {
         let basename = source_collection.entry.name.rsplit('/').next().unwrap_or(&source_collection.entry.name).to_ascii_lowercase();
@@ -2320,7 +2322,7 @@ fn append_item_to_collection(
 
     // The collection stores its entries as external EBX pointers. Preserve the array's
     // existing hash and order, and append one pointer to the newly added import.
-    if items.iter().any(|item| !matches!(item, Value::Pointer(Pointer::External(_)))) {
+    if items.iter().any(|item| !matches!(item, Value::Pointer(_))) {
         return Err("The Items array is not a direct array of external EBX pointers; refusing to alter an unknown element layout.".into());
     }
     items.push(Value::Pointer(Pointer::External(import_index)));
