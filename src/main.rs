@@ -2434,6 +2434,15 @@ fn register_source_item_in_reskate_collection(
     }
     let (source_location, source_collection, source_import_index) = collections.into_iter().next().unwrap();
     let source_import = *source_collection.imports.get(source_import_index).ok_or("Source collection import index is invalid")?;
+    if !source_item.document.instances.iter().any(|instance| {
+        instance.exported && instance.guid == source_import.class_guid
+    }) {
+        return Err(format!(
+            "Source collection import class GUID {} does not identify an exported instance in {}.",
+            guid_text(&source_import.class_guid),
+            source_item.entry.name
+        ).into());
+    }
     let (reskate_location, mut reskate_collection) = load_collection_counterpart(
         &source_location, &source_collection, reskate, reskate_index,
     )?;
