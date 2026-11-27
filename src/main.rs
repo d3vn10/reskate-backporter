@@ -2325,8 +2325,8 @@ fn graph_asset_to_project(
             let manifest_chunk = bundle.manifest.chunks.get(location.entry.index)
                 .ok_or("Chunk manifest index is invalid")?;
             let chunk_meta = bundle.manifest.chunk_meta().unwrap_or_default();
-            let first_mip = chunk_meta.get(location.entry.index).and_then(|meta| match meta.meta {
-                ChunkMetaBody::FirstMip(mip) => Some(mip),
+            let first_mip = chunk_meta.get(location.entry.index).and_then(|meta| match &meta.meta {
+                ChunkMetaBody::FirstMip(mip) => Some(*mip),
                 _ => None,
             }).unwrap_or(-1);
             let id_bytes = raw_key.as_bytes();
@@ -2444,7 +2444,7 @@ struct ItemCollectionRegistration {
     item_class_guid: String,
     import_index: usize,
     appended: bool,
-    output_mod: String,
+    output_project: String,
 }
 
 fn collect_external_indices(value: &Value, indices: &mut Vec<usize>) {
@@ -2616,102 +2616,13 @@ fn append_item_to_collection(
     Ok((import_index, true))
 }
 
-fn write_item_collection_patch(
-    output: &Path,
-    game_version: u32,
-    collection_location: &LocatedAsset,
-    collection: &Document,
-    item_path: &str,
-    item_file_guid: [u8; 16],
-    item_class_guid: [u8; 16],
-    import_index: usize,
-) -> Result<(), Box<dyn Error>> {
-    let encoded = ebx::write(collection)?;
-    let decoded = ebx::read(&encoded)?;
-    if decoded.imports.get(import_index).is_none_or(|import| {
-        import.file_guid != item_file_guid || import.class_guid != item_class_guid
-    }) {
-        return Err("Item collection EBX read-back validation failed for its new import.".into());
-    }
-    let array_instances = items_array_instance_indices(&decoded);
-    if array_instances.len() != 1 {
-        return Err("Item collection EBX read-back validation found an unexpected number of Items arrays.".into());
-    }
-    let decoded_object = decoded.instances[array_instances[0]].object.as_ref().ok_or("Decoded Items instance has no object")?;
-    let Some(Value::Array(decoded_items, _)) = decoded_object.field("Items") else {
-        return Err("Decoded Items field is not an array.".into());
-    };
-    if !decoded_items.iter().any(|item| {
-        let mut indices = Vec::new();
-        collect_external_indices(item, &mut indices);
-        indices.contains(&import_index)
-    }) {
-        return Err("Item collection EBX read-back validation could not find the appended external reference.".into());
-    }
-
-    let mut m = blank_mod(
-        &format!("Item collection registration - {item_path}"),
-        "ReSkate Backporter",
-        game_version,
-    );
-    let payload_index = m.add_payload(&encoded)?;
-    m.entries.push(Entry {
-        name: collection_location.entry.name.clone(),
-        stored: Some(Stored {
-            index: payload_index,
-            size: u64::try_from(encoded.len())?,
-            flags: 0,
-            handler: 0,
-            user: String::new(),
-        }),
-        bundles: vec![bundle_hash(&collection_location.entry.bundle)],
-        body: Body::Ebx,
-    });
-
-    let bytes = fbmod::write(&m)?;
-    let parsed = fbmod::read(&bytes)?;
-    let stored_index = parsed.entries.last()
-        .and_then(|entry| entry.stored.as_ref())
-        .map(|stored| stored.index)
-        .ok_or("Item collection patch FBMOD has no stored payload")?;
-    if parsed.payload(stored_index, None)? != encoded {
-        return Err("Item collection patch FBMOD payload did not round-trip byte-for-byte.".into());
-    }
-    fs::write(output, bytes)?;
-    Ok(())
-}
-
-fn write_item_collection_import_list(
-    output: &Path,
-    collection: &Document,
-    source_index: &GlobalAssetIndex,
-    reskate_index: &GlobalAssetIndex,
-) -> Result<(), Box<dyn Error>> {
-    let mut text = String::new();
-    let _ = writeln!(text, "Item collection imports: {}", collection.imports.len());
-    for (import_index, import) in collection.imports.iter().enumerate() {
-        let path = reskate_index.guid_names.get(&import.file_guid)
-            .or_else(|| source_index.guid_names.get(&import.file_guid))
-            .unwrap_or("<unresolved asset path>");
-        let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
-        let _ = writeln!(text, "Import[{import_index}] {path}");
-        let _ = writeln!(text, "Class: {}", guid_text(&import.class_guid));
-        let _ = writeln!(text, "File: {}", guid_text(&import.file_guid));
-        let _ = writeln!(text);
-    }
-    fs::write(output, text)?;
-    Ok(())
-}
-
 fn register_source_item_in_reskate_collection(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
     reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
     source_item: &FoundAsset,
-    output_dir: &Path,
-    game_version: u32,
-) -> Result<ItemCollectionRegistration, Box<dyn Error>> {
+) -> Result<(ItemCollectionRegistration, LocatedAsset, Document), Box<dyn Error>> {
     let collections = find_source_item_collections(source, source_index, &source_item.document.file_guid)?;
     if collections.len() != 1 {
         return Err(format!(
@@ -2747,27 +2658,32 @@ fn register_source_item_in_reskate_collection(
         source_item.document.file_guid,
         source_import.class_guid,
     )?;
-    let patch_path = output_dir.join("item_collection_registration.fbmod");
-    write_item_collection_patch(
-        &patch_path,
-        game_version,
-        &reskate_location,
-        &reskate_collection,
-        &source_item.entry.name,
-        source_item.document.file_guid,
-        source_import.class_guid,
-        import_index,
-    )?;
-    write_item_collection_import_list(
-        &output_dir.join("item_collection_imports.txt"),
-        &reskate_collection,
-        source_index,
-        reskate_index,
-    )?;
+    let encoded = ebx::write(&reskate_collection)?;
+    let decoded = ebx::read(&encoded)?;
+    if decoded.imports.get(import_index).is_none_or(|import| {
+        import.file_guid != source_item.document.file_guid || import.class_guid != source_import.class_guid
+    }) {
+        return Err("Modified item collection failed its EBX read-back validation.".into());
+    }
+    let array_instances = items_array_instance_indices(&decoded);
+    if array_instances.len() != 1 {
+        return Err("Modified item collection read-back found an unexpected number of Items arrays.".into());
+    }
+    let decoded_object = decoded.instances[array_instances[0]].object.as_ref().ok_or("Decoded Items instance has no object")?;
+    let Some(Value::Array(decoded_items, _)) = decoded_object.field("Items") else {
+        return Err("Decoded Items field is not an array.".into());
+    };
+    if !decoded_items.iter().any(|item| {
+        let mut indices = Vec::new();
+        collect_external_indices(item, &mut indices);
+        indices.contains(&import_index)
+    }) {
+        return Err("Modified item collection read-back could not find the appended item.".into());
+    }
 
-    Ok(ItemCollectionRegistration {
+    let registration = ItemCollectionRegistration {
         source_collection: source_location.entry.name,
-        reskate_collection: reskate_location.entry.name,
+        reskate_collection: reskate_location.entry.name.clone(),
         source_collection_file_guid: guid_text(&source_collection.file_guid),
         reskate_collection_file_guid: guid_text(&reskate_collection.file_guid),
         item_path: source_item.entry.name.clone(),
@@ -2775,8 +2691,10 @@ fn register_source_item_in_reskate_collection(
         item_class_guid: guid_text(&source_import.class_guid),
         import_index,
         appended,
-        output_mod: patch_path.display().to_string(),
-    })
+        output_project: String::new(),
+    };
+    let _ = encoded;
+    Ok((registration, reskate_location, reskate_collection))
 }
 
 fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
