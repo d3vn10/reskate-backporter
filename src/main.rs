@@ -2178,6 +2178,70 @@ fn project_string(out: &mut Vec<u8>, value: &str) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+
+fn project_read_u32(data: &[u8], at: &mut usize) -> Result<u32, Box<dyn Error>> {
+    let value = u32::from_le_bytes(data.get(*at..*at + 4).ok_or("Truncated FBPROJECT u32")?.try_into()?);
+    *at += 4;
+    Ok(value)
+}
+
+fn project_read_u64(data: &[u8], at: &mut usize) -> Result<u64, Box<dyn Error>> {
+    let value = u64::from_le_bytes(data.get(*at..*at + 8).ok_or("Truncated FBPROJECT u64")?.try_into()?);
+    *at += 8;
+    Ok(value)
+}
+
+fn project_skip(data: &[u8], at: &mut usize, size: usize) -> Result<(), Box<dyn Error>> {
+    if size > data.len().saturating_sub(*at) { return Err("FBPROJECT field extends past end of file".into()); }
+    *at += size;
+    Ok(())
+}
+
+fn project_read_string(data: &[u8], at: &mut usize) -> Result<String, Box<dyn Error>> {
+    let length = usize::try_from(project_read_u32(data, at)?)?;
+    let bytes = data.get(*at..at.checked_add(length).ok_or("FBPROJECT string length overflow")?)
+        .ok_or("Truncated FBPROJECT string")?;
+    *at += length;
+    Ok(std::str::from_utf8(bytes)?.to_owned())
+}
+
+fn validate_fbproject(data: &[u8], expected_assets: usize) -> Result<(), Box<dyn Error>> {
+    if data.get(..8) != Some(&b"RSPROJT1"[..]) { return Err("Invalid FBPROJECT magic".into()); }
+    let mut at = 8;
+    if project_read_u32(data, &mut at)? != 2 { return Err("Unsupported FBPROJECT version".into()); }
+    if project_read_string(data, &mut at)? != "Skate" { return Err("FBPROJECT profile is not Skate".into()); }
+    let _head = project_read_u32(data, &mut at)?;
+    for _ in 0..6 { let _ = project_read_string(data, &mut at)?; }
+    project_skip(data, &mut at, 40)?;
+    let count = usize::try_from(project_read_u32(data, &mut at)?)?;
+    if count != expected_assets { return Err("FBPROJECT resource count did not round-trip".into()); }
+
+    for _ in 0..count {
+        let kind = project_read_u32(data, &mut at)?;
+        let base_kind = kind & 0xff;
+        if !(1..=3).contains(&base_kind) { return Err("FBPROJECT contains an unknown resource kind".into()); }
+        let _name = project_read_string(data, &mut at)?;
+        let _user_data = project_read_string(data, &mut at)?;
+        let _res_type = project_read_u32(data, &mut at)?;
+        let _res_id = project_read_u64(data, &mut at)?;
+        let meta_size = usize::try_from(project_read_u64(data, &mut at)?)?;
+        if base_kind != 2 && meta_size != 0 { return Err("Non-RES FBPROJECT asset has resource metadata".into()); }
+        project_skip(data, &mut at, meta_size)?;
+        project_skip(data, &mut at, 32)?;
+        project_skip(data, &mut at, 4 * 3 + 8 + 4)?;
+        for _ in 0..3 {
+            let entries = usize::try_from(project_read_u32(data, &mut at)?)?;
+            if entries > 1_000_000 { return Err("FBPROJECT list count is unreasonable".into()); }
+            for _ in 0..entries { let _ = project_read_string(data, &mut at)?; }
+        }
+        project_skip(data, &mut at, 1)?;
+        let payload_size = usize::try_from(project_read_u64(data, &mut at)?)?;
+        project_skip(data, &mut at, payload_size)?;
+    }
+    if at != data.len() { return Err(format!("FBPROJECT has {} trailing bytes", data.len() - at).into()); }
+    Ok(())
+}
+
 fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<(), Box<dyn Error>> {
     let mut out = Vec::new();
     out.extend_from_slice(b"RSPROJT1");
@@ -2215,9 +2279,7 @@ fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<
         out.extend_from_slice(&asset.data);
     }
 
-    if out.get(..8) != Some(&b"RSPROJT1"[..]) {
-        return Err("FBPROJECT header validation failed".into());
-    }
+    validate_fbproject(&out, assets.len())?;
     fs::write(path, out)?;
     Ok(())
 }
