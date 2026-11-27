@@ -1657,6 +1657,8 @@ struct DiscoveryReport {
     reskate_ebx_items: usize,
     new_item_count: usize,
     new_items: Vec<NewItemRecord>,
+    removed_item_count: usize,
+    removed_items: Vec<NewItemRecord>,
 }
 
 fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
@@ -1731,6 +1733,26 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         });
     }
 
+    let mut removed_items = Vec::new();
+    for path in reskate_items.difference(&source_items) {
+        let locations = reskate_index
+            .by_name
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|location| {
+                format!(
+                    "{} :: {}",
+                    location.entry.toc, location.entry.bundle
+                )
+            })
+            .collect();
+        removed_items.push(NewItemRecord {
+            path: path.clone(),
+            source_locations: locations,
+        });
+    }
+
     let report = DiscoveryReport {
         source_data: source_root.display().to_string(),
         reskate_data: reskate_root.display().to_string(),
@@ -1738,9 +1760,12 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         reskate_ebx_items: reskate_items.len(),
         new_item_count: new_items.len(),
         new_items,
+        removed_item_count: removed_items.len(),
+        removed_items,
     };
 
     let text_path = output_dir.join("new_items.txt");
+    let removed_text_path = output_dir.join("removed_items.txt");
     let json_path = output_dir.join("new_items.json");
     let summary_path = output_dir.join("scan_summary.txt");
 
@@ -1749,6 +1774,12 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         let _ = writeln!(paths, "{}", item.path);
     }
     fs::write(&text_path, paths)?;
+
+    let mut removed_paths = String::new();
+    for item in &report.removed_items {
+        let _ = writeln!(removed_paths, "{}", item.path);
+    }
+    fs::write(&removed_text_path, removed_paths)?;
     fs::write(&json_path, serde_json::to_vec_pretty(&report)?)?;
 
     let summary = format!(
@@ -1757,17 +1788,23 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
          Source EBX items:  {}\n\
          ReSkate EBX items: {}\n\
          New item paths:   {}\n\
+         Removed item paths: {}\n\
+         Net item change:  {:+}\n\
          \n\
          Source unreadable manifest/document entries: {}\n\
          ReSkate unreadable manifest/document entries: {}\n\
          \n\
-         New item paths: {}\n",
+         New item paths:     {}\n\
+         Removed item paths: {}\n",
         report.source_ebx_items,
         report.reskate_ebx_items,
         report.new_item_count,
+        report.removed_item_count,
+        report.source_ebx_items as isize - report.reskate_ebx_items as isize,
         source_unread.len(),
         reskate_unread.len(),
         text_path.display(),
+        removed_text_path.display(),
     );
     fs::write(&summary_path, &summary)?;
 
