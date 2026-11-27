@@ -2815,7 +2815,11 @@ fn build_project_assets(
             } else if let Some(existing) = assets.iter().find(|existing| {
                 existing.kind == key.0 && existing.name.eq_ignore_ascii_case(&key.1)
             }) {
-                if existing.id != asset.id || existing.res_rid != asset.res_rid {
+                if existing.id != asset.id
+                    || existing.res_rid != asset.res_rid
+                    || existing.res_type != asset.res_type
+                    || existing.data != asset.data
+                    || existing.res_meta != asset.res_meta {
                     return Err(format!(
                         "Multiple distinct source assets resolve to the same project name {}; refusing to drop one.",
                         asset.name
