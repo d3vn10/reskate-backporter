@@ -198,7 +198,7 @@ fn build_global_index(
                             file,
                         };
                         let rows = by_chunk_guid.entry(name).or_default();
-                        if !rows.iter().any(|row| row.entry.index == usize::MAX && row.entry.toc == toc) {
+                        if !rows.iter().any(|row| row.entry.index == usize::MAX && row.entry.toc.as_str() == toc.as_str()) {
                             rows.push(LocatedAsset { entry });
                         }
                     }
