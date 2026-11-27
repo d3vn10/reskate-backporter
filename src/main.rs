@@ -1365,14 +1365,36 @@ impl GraphBuilder<'_, '_> {
         for (path_index, path) in paths.iter().enumerate() {
             let child_depth = pending.depth.saturating_add(1);
             let exact_path = path.asset_name.replace('\\', "/").to_ascii_lowercase();
-            let Some(locations) = self.index.by_name.get(&exact_path).cloned() else {
+            let expected_type = Self::expected_asset_type(path.asset_type_id.as_deref());
+
+            // AssetPaths commonly stores only the preset's filename, while the EBX manifest
+            // indexes its full virtual path. Permit that short form only when the expected
+            // root type narrows it to one unique EBX. Never select an arbitrary basename match.
+            let (locations, resolution) = if let Some(locations) = self.index.by_name.get(&exact_path) {
+                (locations.clone(), "exact_path")
+            } else if !path.asset_name.contains('/') && !path.asset_name.contains('\\') {
+                let candidates = self.index.by_basename
+                    .get(&exact_path)
+                    .cloned()
+                    .unwrap_or_default();
+                (candidates, "filename_and_type")
+            } else {
+                (Vec::new(), "not_found")
+            };
+
+            if locations.is_empty() {
                 let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
+                let reason = if resolution == "not_found" {
+                    "AssetPaths.AssetName did not match an exact EBX path or a unique filename/type reference"
+                } else {
+                    "No EBX with this filename exists in the index"
+                };
                 self.unresolved_node(
                     missing_id.clone(),
                     "unresolved_asset_path",
                     &path.asset_name,
                     child_depth,
-                    "AssetPaths.AssetName did not exactly match an indexed EBX path; basename fallback is intentionally disabled",
+                    reason,
                 );
                 self.add_edge(
                     source_id,
@@ -1380,12 +1402,11 @@ impl GraphBuilder<'_, '_> {
                     "AssetPath",
                     format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
                     Some(path.asset_name.clone()),
-                    "exact_path_not_found",
+                    "asset_path_not_found",
                 );
                 continue;
-            };
+            }
 
-            let expected_type = Self::expected_asset_type(path.asset_type_id.as_deref());
             let mut candidates: Vec<(LocatedAsset, Document)> = Vec::new();
             let mut read_failures = 0usize;
             for location in &locations {
@@ -1413,12 +1434,26 @@ impl GraphBuilder<'_, '_> {
                 }
             }
 
-            if candidates.is_empty() {
+            let unique_guids: BTreeSet<[u8; 16]> = candidates
+                .iter()
+                .map(|(_, document)| document.file_guid)
+                .collect();
+
+            // A short filename is useful only if type filtering leaves exactly one EBX.
+            // Multiple bundle copies of that same EBX are fine; multiple distinct EBXs are not.
+            if candidates.is_empty() || (resolution == "filename_and_type" && unique_guids.len() != 1) {
                 let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
-                let reason = if expected_type.is_some() {
-                    format!("Exact EBX path exists, but no readable entry had expected root type {expected_type:?}; {read_failures} entries unreadable")
+                let reason = if candidates.is_empty() {
+                    if expected_type.is_some() {
+                        format!("No readable filename match had expected root type {expected_type:?}; {read_failures} entries unreadable")
+                    } else {
+                        format!("No readable EBX matched the filename; {read_failures} entries unreadable")
+                    }
                 } else {
-                    format!("Exact EBX path exists, but no entry could be decoded; {read_failures} entries unreadable")
+                    format!(
+                        "Filename is ambiguous after root-type filtering: {} distinct EBX documents matched",
+                        unique_guids.len()
+                    )
                 };
                 self.unresolved_node(
                     missing_id.clone(),
@@ -1433,17 +1468,16 @@ impl GraphBuilder<'_, '_> {
                     "AssetPath",
                     format!("AssetPaths[{path_index}] type={}", path.asset_type_id.as_deref().unwrap_or("?")),
                     Some(path.asset_name.clone()),
-                    "exact_path_unreadable_or_wrong_type",
+                    "filename_ambiguous_or_unreadable",
                 );
                 continue;
             }
 
-            let unique_count = candidates
-                .iter()
-                .map(|(_, document)| document.file_guid)
-                .collect::<BTreeSet<_>>()
-                .len();
-            let confidence = if unique_count == 1 { "exact_path_and_type" } else { "duplicate_exact_path_entries" };
+            let confidence = if resolution == "exact_path" {
+                "exact_path_and_type"
+            } else {
+                "unique_filename_and_expected_type"
+            };
             for (location, document) in candidates {
                 let target_id = self.document_node(&location, &document, child_depth);
                 self.add_edge(
