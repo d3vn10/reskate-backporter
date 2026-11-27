@@ -2511,7 +2511,8 @@ fn graph_asset_to_project(
                     return Ok(None);
                 }
             }
-            let existing = !existing_rows.is_empty();
+            let existing = existing_rows.iter()
+                .any(|row| row.entry.resource_type == Some(resource_type));
             let user_data = if resource_type == TEXTURE {
                 "reskate-cosmetic-texture:v1".to_owned()
             } else {
