@@ -3140,8 +3140,11 @@ fn append_item_to_collection(
 
     // The collection stores its entries as external EBX pointers. Preserve the array's
     // existing hash and order, and append one pointer to the newly added import.
-    if items.iter().any(|item| !matches!(item, Value::Pointer(_))) {
-        return Err("The Items array is not a direct array of external EBX pointers; refusing to alter an unknown element layout.".into());
+    if items.iter().any(|item| !matches!(
+        item,
+        Value::Pointer(Pointer::External(_)) | Value::Pointer(Pointer::Null)
+    )) {
+        return Err("The Items array contains a non-external pointer or non-pointer value; refusing to alter an unknown element layout.".into());
     }
     let array_index = items.len();
     items.push(Value::Pointer(Pointer::External(import_index)));
@@ -3205,12 +3208,11 @@ fn register_source_item_in_reskate_collection(
     let Some(Value::Array(decoded_items, _)) = decoded_object.field("Items") else {
         return Err("Decoded Items field is not an array.".into());
     };
-    if !decoded_items.iter().any(|item| {
-        let mut indices = Vec::new();
-        collect_external_indices(item, &mut indices);
-        indices.contains(&import_index)
-    }) {
-        return Err("Modified item collection read-back could not find the appended item.".into());
+    if !matches!(
+        decoded_items.get(array_index),
+        Some(Value::Pointer(Pointer::External(index))) if *index == import_index
+    ) {
+        return Err("Modified item collection read-back did not find the item at its expected array position.".into());
     }
 
     let registration = ItemCollectionRegistration {
