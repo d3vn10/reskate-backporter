@@ -2394,7 +2394,9 @@ fn graph_asset_to_project(
             let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
             bundles.sort();
             bundles.dedup();
-            let superbundle = location.entry.toc.to_ascii_lowercase().trim_end_matches(".toc").to_owned();
+            let superbundles: Vec<String> = locations.iter()
+                .map(|row| row.entry.toc.to_ascii_lowercase().trim_end_matches(".toc").to_owned())
+                .collect::<BTreeSet<_>>().into_iter().collect();
             let existing = reskate_index.by_chunk_guid.contains_key(&raw_key);
             Ok(Some(ProjectAsset {
                 kind: 3,
@@ -2406,7 +2408,7 @@ fn graph_asset_to_project(
                 res_meta: Vec::new(),
                 id,
                 bundles,
-                superbundles: vec![superbundle],
+                superbundles,
                 links,
                 range_start: 0,
                 range_end: 0,
