@@ -1642,12 +1642,151 @@ fn write_graph_outputs(
     Ok(graph)
 }
 
+
+#[derive(Serialize)]
+struct NewItemRecord {
+    path: String,
+    source_locations: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DiscoveryReport {
+    source_data: String,
+    reskate_data: String,
+    source_ebx_items: usize,
+    reskate_ebx_items: usize,
+    new_item_count: usize,
+    new_items: Vec<NewItemRecord>,
+}
+
+fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+    if args.len() != 4 {
+        return Err(
+            "Usage: reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>"
+                .into(),
+        );
+    }
+
+    let source_root = PathBuf::from(&args[0]);
+    let reskate_root = PathBuf::from(&args[1]);
+    let oodle_path = PathBuf::from(&args[2]);
+    let output_dir = PathBuf::from(&args[3]);
+    fs::create_dir_all(&output_dir)?;
+
+    let source_folder = Folder::open(&source_root)?;
+    let reskate_folder = Folder::open(&reskate_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+
+    let source = Source {
+        folder: &source_folder,
+        base: Some(&source_folder),
+        oodle: Some(&oodle),
+    };
+    let reskate = Source {
+        folder: &reskate_folder,
+        base: Some(&reskate_folder),
+        oodle: Some(&oodle),
+    };
+
+    println!("Scanning source installation...");
+    let mut source_unread = Vec::new();
+    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
+
+    println!("\nScanning ReSkate installation...");
+    let mut reskate_unread = Vec::new();
+    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+
+    // Only compare complete EBX asset paths. Basenames, GUID similarity, and content
+    // are intentionally not used to discover candidates.
+    let source_items: BTreeSet<String> = source_index
+        .by_name
+        .keys()
+        .filter(|name| name.starts_with("items/"))
+        .cloned()
+        .collect();
+    let reskate_items: BTreeSet<String> = reskate_index
+        .by_name
+        .keys()
+        .filter(|name| name.starts_with("items/"))
+        .cloned()
+        .collect();
+
+    let mut new_items = Vec::new();
+    for path in source_items.difference(&reskate_items) {
+        let locations = source_index
+            .by_name
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|location| {
+                format!(
+                    "{} :: {}",
+                    location.entry.toc, location.entry.bundle
+                )
+            })
+            .collect();
+        new_items.push(NewItemRecord {
+            path: path.clone(),
+            source_locations: locations,
+        });
+    }
+
+    let report = DiscoveryReport {
+        source_data: source_root.display().to_string(),
+        reskate_data: reskate_root.display().to_string(),
+        source_ebx_items: source_items.len(),
+        reskate_ebx_items: reskate_items.len(),
+        new_item_count: new_items.len(),
+        new_items,
+    };
+
+    let text_path = output_dir.join("new_items.txt");
+    let json_path = output_dir.join("new_items.json");
+    let summary_path = output_dir.join("scan_summary.txt");
+
+    let mut paths = String::new();
+    for item in &report.new_items {
+        let _ = writeln!(paths, "{}", item.path);
+    }
+    fs::write(&text_path, paths)?;
+    fs::write(&json_path, serde_json::to_vec_pretty(&report)?)?;
+
+    let summary = format!(
+        "ReSkate Backporter item discovery\n\
+         =================================\n\
+         Source EBX items:  {}\n\
+         ReSkate EBX items: {}\n\
+         New item paths:   {}\n\
+         \n\
+         Source unreadable manifest/document entries: {}\n\
+         ReSkate unreadable manifest/document entries: {}\n\
+         \n\
+         New item paths: {}\n",
+        report.source_ebx_items,
+        report.reskate_ebx_items,
+        report.new_item_count,
+        source_unread.len(),
+        reskate_unread.len(),
+        text_path.display(),
+    );
+    fs::write(&summary_path, &summary)?;
+
+    println!("\n{summary}");
+    println!("JSON details: {}", json_path.display());
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let Some(data_root) = args.next() else {
-        eprintln!("Usage: reskate-donor-probe <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
+    let Some(first_arg) = args.next() else {
+        eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
+        eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         std::process::exit(2);
     };
+    if first_arg == "discover" {
+        return run_discovery(args.collect());
+    }
+    let data_root = first_arg;
     let Some(oodle_path) = args.next() else {
         eprintln!("Missing Oodle DLL path. On Windows, pass the game's oo2core_9_win64.dll.");
         std::process::exit(2);
