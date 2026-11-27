@@ -2207,7 +2207,7 @@ fn find_source_item_collections(
                 continue;
             }
 
-            let mut matching_imports = BTreeSet::new();
+            let mut matching_imports = BTreeMap::new();
             for instance_index in items_array_instance_indices(&document) {
                 let Some(object) = document.instances.get(instance_index).and_then(|instance| instance.object.as_ref()) else {
                     continue;
@@ -2222,11 +2222,11 @@ fn find_source_item_collections(
                 for import_index in referenced_imports {
                     let Some(import) = document.imports.get(import_index) else { continue };
                     if import.file_guid == *item_file_guid {
-                        matching_imports.insert(import_index);
+                        matching_imports.entry(import.class_guid).or_insert(import_index);
                     }
                 }
             }
-            for import_index in matching_imports {
+            for import_index in matching_imports.into_values() {
                 found.push((
                     LocatedAsset { entry: location.entry.clone() },
                     document.clone(),
