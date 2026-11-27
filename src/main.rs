@@ -1396,6 +1396,12 @@ impl GraphBuilder<'_, '_> {
                     child_depth,
                     reason,
                 );
+                if let Some(node) = self.nodes.get_mut(&missing_id) {
+                    node.properties.insert(
+                        "asset_type_id".to_owned(),
+                        path.asset_type_id.clone().unwrap_or_default(),
+                    );
+                }
                 self.add_edge(
                     source_id,
                     &missing_id,
@@ -1462,6 +1468,12 @@ impl GraphBuilder<'_, '_> {
                     child_depth,
                     &reason,
                 );
+                if let Some(node) = self.nodes.get_mut(&missing_id) {
+                    node.properties.insert(
+                        "asset_type_id".to_owned(),
+                        path.asset_type_id.clone().unwrap_or_default(),
+                    );
+                }
                 self.add_edge(
                     source_id,
                     &missing_id,
@@ -1875,9 +1887,12 @@ fn meshset_signature(node: &GraphNode) -> Option<String> {
 }
 
 fn format_graph_locations(locations: &[LocatedAsset]) -> Vec<String> {
-    locations.iter().map(|location| {
-        format!("{} :: {} [{}]", location.entry.toc, location.entry.bundle, location.entry.name)
-    }).collect()
+    // Manifest entries are storage locations, not distinct logical assets.
+    // Report one representative location rather than repeating the same asset
+    // for every bundle that happens to contain it.
+    locations.first().map(|location| {
+        vec![format!("{} [{} :: {}]", location.entry.name, location.entry.toc, location.entry.bundle)]
+    }).unwrap_or_default()
 }
 
 fn compare_source_graph(
@@ -1962,22 +1977,28 @@ fn compare_source_graph(
                 }
 
                 if comparison.reskate_matches.is_empty() {
-                    let candidates: Vec<LocatedAsset> = reskate_index.by_resource_id.values()
+                    let candidate_ids: BTreeSet<u64> = reskate_index.by_resource_id.values()
                         .flatten()
                         .filter(|location| {
                             location.entry.name.eq_ignore_ascii_case(&node.label)
                                 && location.entry.resource_type
                                     .is_some_and(|kind| format!("{kind:#010x}") == source_type)
                         })
-                        .cloned()
+                        .filter_map(|location| location.entry.resource_id)
                         .collect();
-                    if !candidates.is_empty() {
+                    if candidate_ids.len() == 1 {
+                        let candidate_id = *candidate_ids.iter().next().unwrap();
+                        let candidates = reskate_index.by_resource_id.get(&candidate_id).cloned().unwrap_or_default();
                         comparison.reskate_matches = format_graph_locations(&candidates);
-                        comparison.status = "same_resource_name_and_type_candidate_unverified".to_owned();
-                        comparison.notes.push("Exact resource ID differs. Matching resource name and type are only a candidate, not proof of equivalent content.".to_owned());
+                        comparison.status = "unique_resource_name_and_type_candidate_unverified".to_owned();
+                        comparison.notes.push("The resource ID differs, but exactly one ReSkate resource ID has this name and type. This remains an unverified candidate.".to_owned());
                     } else {
-                        comparison.status = "no_exact_reskate_resource_match_found".to_owned();
-                        comparison.notes.push("No matching resource ID/type or exact resource name/type was found in ReSkate.".to_owned());
+                        comparison.status = "no_unique_reskate_resource_match_found".to_owned();
+                        comparison.notes.push(if candidate_ids.is_empty() {
+                            "No matching resource ID/type or resource name/type was found in ReSkate.".to_owned()
+                        } else {
+                            format!("Resource name/type matched {} distinct ReSkate resource IDs; refusing to choose one.", candidate_ids.len())
+                        });
                     }
                 }
 
@@ -2009,6 +2030,57 @@ fn compare_source_graph(
                         comparison.status = "missing_exact_chunk_guid_from_reskate".to_owned();
                         comparison.notes.push("The exact chunk GUID is absent. No alternate chunk is inferred from size or appearance.".to_owned());
                     }
+                }
+            }
+            "unresolved_asset_path" => {
+                let asset_type_id = node.properties.get("asset_type_id").map(String::as_str).filter(|value| !value.is_empty());
+                let expected_type = GraphBuilder::expected_asset_type(asset_type_id);
+                let normalized = node.label.replace('\\', "/").to_ascii_lowercase();
+                let exact = reskate_index.by_name.get(&normalized);
+                let candidates = if let Some(exact) = exact {
+                    exact.clone()
+                } else if !node.label.contains('/') && !node.label.contains('\\') {
+                    reskate_index.by_basename.get(&normalized).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+
+                let mut matches: Vec<(LocatedAsset, Document)> = Vec::new();
+                for location in &candidates {
+                    let Ok(size) = usize::try_from(location.entry.size) else { continue };
+                    let Ok(bytes) = reskate_source.payload(location.entry.file, size) else { continue };
+                    let Ok(document) = ebx::read(&bytes) else { continue };
+                    if expected_type.is_none_or(|expected| document.root_type == expected) {
+                        matches.push((location.clone(), document));
+                    }
+                }
+                let unique: BTreeMap<[u8; 16], (LocatedAsset, Document)> = matches
+                    .into_iter()
+                    .map(|(location, document)| (document.file_guid, (location, document)))
+                    .collect();
+                if unique.len() == 1 {
+                    let (location, document) = unique.values().next().unwrap();
+                    comparison.reskate_matches = vec![format!(
+                        "{} [root_type={}, file_guid={}]",
+                        location.entry.name,
+                        document.root_type,
+                        guid_text(&document.file_guid)
+                    )];
+                    comparison.status = if exact.is_some() {
+                        "asset_path_found_in_reskate_exact_path".to_owned()
+                    } else {
+                        "asset_path_found_in_reskate_unique_filename_and_type".to_owned()
+                    };
+                    comparison.notes.push("Resolved the source AssetPath directly against ReSkate. This is the referenced base EBX, not a list of cosmetics that may use it.".to_owned());
+                } else if unique.len() > 1 {
+                    comparison.status = "asset_path_ambiguous_in_reskate".to_owned();
+                    comparison.notes.push(format!(
+                        "{} distinct ReSkate EBX documents matched this AssetPath after root-type filtering; refusing to select one.",
+                        unique.len()
+                    ));
+                } else {
+                    comparison.status = "asset_path_missing_from_reskate".to_owned();
+                    comparison.notes.push("The unresolved source AssetPath was also not found in ReSkate by exact path or unique filename/root type.".to_owned());
                 }
             }
             _ => {
