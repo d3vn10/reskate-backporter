@@ -11,7 +11,7 @@ use std::{
 
 use frostbite_formats::{
     bundle::{Kind, ChunkMetaBody},
-    ebx::{self, Document, Pointer, Value},
+    ebx::{self, Document, ImportReference, Pointer, Value},
     fbmod::{self, Body, ChunkInfo, Entry, Fbmod, ResInfo, Stored},
     folder::{EbxEntry, Folder, Source},
     toc::Loc,
@@ -4230,48 +4230,86 @@ fn source_texture_role(name: &str) -> Option<String> {
     (!role.is_empty()).then(|| format!("{role}_ta"))
 }
 
-fn read_texture_replacement(
+fn read_graph_ebx(
     source: &Source<'_>,
-    donor: &CostumeDonor<'_>,
-    bundle: &frostbite_formats::listing::Bundle,
-    entry: &EbxEntry,
+    index: &GlobalAssetIndex,
+    node: &GraphNode,
+) -> Result<(EbxEntry, Document), Box<dyn Error>> {
+    let path = node.path.as_deref()
+        .ok_or_else(|| format!("EBX graph node {} has no asset path.", node.id))?;
+    let locations = index.by_name.get(&path.to_ascii_lowercase())
+        .ok_or_else(|| format!("EBX {path} is missing from its installation index."))?;
+    for location in locations {
+        let entry = EbxEntry {
+            name: location.entry.name.clone(),
+            file: location.entry.file,
+            size: usize::try_from(location.entry.size)?,
+        };
+        let document = source.read_ebx(&entry)?;
+        if node.file_guid.as_deref() == Some(guid_text(&document.file_guid).as_str()) {
+            return Ok((entry, document));
+        }
+    }
+    Err(format!("Could not resolve EBX {} by its graph file GUID.", node.id).into())
+}
+
+fn read_source_texture_replacement(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    node: &GraphNode,
 ) -> Result<Option<Replacement>, Box<dyn Error>> {
-    let Some(role) = source_texture_role(&entry.name) else { return Ok(None) };
-    let document = source.read_ebx(entry)?;
+    let Some(path) = node.path.as_deref() else { return Ok(None) };
+    let Some(role) = source_texture_role(path) else { return Ok(None) };
+    let (entry, document) = read_graph_ebx(source, source_index, node)?;
     if !matches!(document.root_type.as_str(), "TextureAsset" | "TextureArrayAsset") {
         return Ok(None);
     }
-    let rid = document.instances.first()
+    let Some(rid) = document.instances.first()
         .and_then(|instance| instance.object.as_ref())
         .and_then(|object| object.field("Resource"))
-        .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None });
-    let Some(rid) = rid else { return Ok(None) };
-    let resource = source.resource(donor.toc, donor.bundle, rid)?;
-    if resource.rtype != TEXTURE { return Ok(None); }
-    let header = texture::read(&resource.bytes)?;
-    // retexture's Replacement is deliberately one slice. Preserve multi-slice or streamed arrays
-    // as their original source dependencies rather than flattening or truncating them.
-    if header.slices != 1 || header.depth != 1 || header.first_mip != 0 {
+        .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
+    else {
+        return Ok(None);
+    };
+    let Some(resource_location) = source_index.by_resource_id.get(&rid)
+        .and_then(|rows| rows.iter().find(|row| row.entry.resource_type == Some(TEXTURE)))
+    else {
+        return Ok(None);
+    };
+    let resource = source.resource(
+        &resource_location.entry.toc,
+        &resource_location.entry.bundle,
+        rid,
+    )?;
+    if resource.rtype != TEXTURE {
         return Ok(None);
     }
-    if texture::block(header.format).is_none() {
+    let header = texture::read(&resource.bytes)?;
+    // Primase's replacement is one slice of a complete, resident mip chain.
+    // Leave streamed or layered source textures as normal dependencies.
+    if header.slices != 1 || header.depth != 1 || header.first_mip != 0
+        || texture::block(header.format).is_none() {
         return Ok(None);
     }
     let mip_count = usize::from(header.mip_count);
     let total = header.mip_sizes[..mip_count].iter()
         .try_fold(0usize, |sum, size| sum.checked_add(usize::try_from(*size).ok()?))
-        .ok_or("Texture mip-chain size overflow")?;
+        .ok_or_else(|| format!("{} mip-chain size overflows.", entry.name))?;
+    let bundle = source.bundle(&resource_location.entry.toc, &resource_location.entry.bundle)?;
     let (file, decoded_size) = bundle.chunk(source, &header.chunk)?;
     let pixels = source.payload(file, decoded_size)?;
     if pixels.len() != total {
-        return Err(format!("{} has {} pixel bytes, but its one-slice mip chain requires {total}.", entry.name, pixels.len()).into());
+        return Err(format!(
+            "{} has {} pixel bytes, but its one-slice mip chain requires {total}.",
+            entry.name, pixels.len()
+        ).into());
     }
     let mut levels = Vec::with_capacity(mip_count);
     let mut at = 0usize;
     for size in &header.mip_sizes[..mip_count] {
-        let n = usize::try_from(*size)?;
-        levels.push(pixels[at..at + n].to_vec());
-        at += n;
+        let length = usize::try_from(*size)?;
+        levels.push(pixels[at..at + length].to_vec());
+        at += length;
     }
     Ok(Some(Replacement {
         role,
@@ -4282,39 +4320,229 @@ fn read_texture_replacement(
     }))
 }
 
-fn build_source_texture_replacements(
-    source: &Source<'_>,
+/// The donor texture documents the donor's appearance presets actually import,
+/// limited to EBXs the costume module can read from the selected donor bundle.
+fn donor_texture_imports(
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    donor_graph: &DependencyGraph,
     donor: &CostumeDonor<'_>,
-    mod_file: &Fbmod,
-    oodle: &Oodle,
-) -> Result<BTreeMap<String, Replacement>, Box<dyn Error>> {
-    let costume_presets = costume::costume_presets(mod_file, Some(oodle))?;
-    let index = source.ebx_index(donor.toc, donor.bundle)?;
-    let bundle = source.bundle(donor.toc, donor.bundle)?;
-    let mut visited = BTreeSet::new();
-    let mut groups: BTreeMap<String, Vec<(String, Replacement)>> = BTreeMap::new();
-    for (_, preset) in costume_presets {
-        for import in &preset.imports {
-            if !visited.insert(import.file_guid) { continue; }
-            let Some(entry) = index.get(&import.file_guid) else { continue };
-            let Some(replacement) = read_texture_replacement(source, donor, &bundle, entry)? else { continue };
-            groups.entry(replacement.role.clone()).or_default()
-                .push((entry.name.clone(), replacement));
-        }
-    }
-    let mut replacements = BTreeMap::new();
-    for (_role, group) in groups {
-        let Some((_, reference)) = group.first() else { continue };
-        if group.iter().any(|(_, replacement)| replacement != reference) {
-            // Primase intentionally shares one new texture per role. If two imports
-            // with the same role contain different content, leave both original assets alone.
+) -> Result<BTreeMap<String, ImportReference>, Box<dyn Error>> {
+    let donor_ap_ids: BTreeSet<String> = donor_graph.nodes.iter()
+        .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
+        .map(|node| node.id.clone())
+        .collect();
+    let donor_bundle_index = reskate.ebx_index(donor.toc, donor.bundle)?;
+    let mut by_role = BTreeMap::new();
+
+    for edge in donor_graph.edges.iter().filter(|edge| {
+        donor_ap_ids.contains(&edge.from) && edge.kind == "EBXImport"
+    }) {
+        let Some(node) = donor_graph.nodes.iter().find(|node| node.id == edge.to) else { continue };
+        if node.kind != "ebx"
+            || !matches!(node.root_type.as_deref(), Some("TextureAsset" | "TextureArrayAsset")) {
             continue;
         }
-        for (name, _) in group {
-            replacements.insert(name, reference.clone());
+        let Some(path) = node.path.as_deref() else { continue };
+        let Some(role) = source_texture_role(path) else { continue };
+
+        // retexture::read_donor resolves by file GUID in this bundle, not by a
+        // global name lookup. Only use templates the public API can actually read.
+        let mut matching = donor_bundle_index.values()
+            .filter(|entry| entry.name.eq_ignore_ascii_case(path));
+        let Some(entry) = matching.next() else { continue };
+        if matching.next().is_some() {
+            return Err(format!("Donor texture {path} is ambiguous in {}/{}.", donor.toc, donor.bundle).into());
+        }
+        let document = reskate.read_ebx(entry)?;
+        if node.file_guid.as_deref() != Some(guid_text(&document.file_guid).as_str()) {
+            return Err(format!("Donor texture {path} changed while resolving its import.").into());
+        }
+        let Some(instance) = document.instances.iter().find(|instance| instance.exported) else {
+            return Err(format!("Donor texture {path} has no exported instance.").into());
+        };
+        by_role.entry(role).or_insert(ImportReference {
+            file_guid: document.file_guid,
+            class_guid: instance.guid,
+        });
+    }
+    let _ = reskate_index; // The donor bundle index above is the authoritative import scope.
+    Ok(by_role)
+}
+
+/// Replace the source APs' texture imports with matching ReSkate donor imports.
+/// The source texture pixels are retained as Replacement values, so Primase's
+/// texture writer uses the donor EBX/header/metadata template but source pixels.
+fn rewire_presets_to_donor_textures(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    source_graph: &DependencyGraph,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    donor_graph: &DependencyGraph,
+    donor: &CostumeDonor<'_>,
+    assets: &mut [ProjectAsset],
+) -> Result<(BTreeMap<String, Replacement>, BTreeSet<String>, BTreeSet<String>), Box<dyn Error>> {
+    let donor_imports = donor_texture_imports(reskate, reskate_index, donor_graph, donor)?;
+    if donor_imports.is_empty() {
+        return Err(format!(
+            "The selected ReSkate donor {} has no readable appearance-preset texture imports in {}/{}.",
+            donor_graph.target, donor.toc, donor.bundle
+        ).into());
+    }
+
+    let nodes_by_id: HashMap<&str, &GraphNode> = source_graph.nodes.iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let source_ap_ids: BTreeSet<String> = source_graph.nodes.iter()
+        .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
+        .map(|node| node.id.clone())
+        .collect();
+
+    // Gather source replacements only from textures that the source appearance
+    // presets import. A role with conflicting pixels is deliberately not replaced.
+    let mut candidates: BTreeMap<String, Vec<(String, Replacement)>> = BTreeMap::new();
+    let mut source_role_by_node: HashMap<String, String> = HashMap::new();
+    for edge in source_graph.edges.iter().filter(|edge| {
+        source_ap_ids.contains(&edge.from) && edge.kind == "EBXImport"
+    }) {
+        let Some(node) = nodes_by_id.get(edge.to.as_str()).copied() else { continue };
+        if node.kind != "ebx"
+            || !matches!(node.root_type.as_deref(), Some("TextureAsset" | "TextureArrayAsset")) {
+            continue;
+        }
+        let Some(path) = node.path.as_deref() else { continue };
+        let Some(role) = source_texture_role(path) else { continue };
+        source_role_by_node.insert(node.id.clone(), role.clone());
+        let replacement = read_source_texture_replacement(source, source_index, node)?;
+        if let Some(replacement) = replacement {
+            candidates.entry(role).or_default().push((node.id.clone(), replacement));
         }
     }
-    Ok(replacements)
+
+    let mut replacements_by_role = BTreeMap::new();
+    let mut unambiguous_source_nodes = BTreeSet::new();
+    for (role, rows) in candidates {
+        let Some((_, first)) = rows.first() else { continue };
+        if rows.iter().any(|(_, replacement)| replacement != first) {
+            continue;
+        }
+        replacements_by_role.insert(role, first.clone());
+        unambiguous_source_nodes.extend(rows.into_iter().map(|(node_id, _)| node_id));
+    }
+
+    // Only imports with both a readable source replacement and a donor template
+    // are redirected. Other source textures remain ordinary graph dependencies.
+    let mut rewired_source_texture_nodes = BTreeSet::new();
+    let mut modified_preset_nodes = BTreeSet::new();
+    for asset in assets.iter_mut().filter(|asset| asset.kind == 1) {
+        let mut document = ebx::read(&asset.data)?;
+        if document.root_type != "AppearanceShaderExpressionPreset" {
+            continue;
+        }
+        let preset_node_id = ebx_node_id(&document.file_guid);
+        if !source_ap_ids.contains(&preset_node_id) {
+            continue;
+        }
+        let mut changed = false;
+        for import in &mut document.imports {
+            let texture_node_id = ebx_node_id(&import.file_guid);
+            let Some(role) = source_role_by_node.get(&texture_node_id) else { continue };
+            if !unambiguous_source_nodes.contains(&texture_node_id)
+                || !replacements_by_role.contains_key(role) {
+                continue;
+            }
+            let Some(donor_import) = donor_imports.get(role) else { continue };
+            *import = *donor_import;
+            rewired_source_texture_nodes.insert(texture_node_id);
+            changed = true;
+        }
+        if changed {
+            asset.data = ebx::write(&document)?;
+            modified_preset_nodes.insert(preset_node_id);
+        }
+    }
+    Ok((replacements_by_role, rewired_source_texture_nodes, modified_preset_nodes))
+}
+
+/// Remove source texture assets only when every in-graph reference to them was
+/// redirected. Shared textures stay in the project, along with their resource/chunk closure.
+fn remove_redirected_source_texture_dependencies(
+    assets: &mut Vec<ProjectAsset>,
+    graph: &DependencyGraph,
+    rewired_texture_nodes: &BTreeSet<String>,
+    modified_preset_nodes: &BTreeSet<String>,
+) {
+    let incoming = |id: &str| graph.edges.iter().filter(|edge| edge.to == id).collect::<Vec<_>>();
+    let removable_ebx: BTreeSet<String> = rewired_texture_nodes.iter().filter(|id| {
+        let edges = incoming(id);
+        !edges.is_empty() && edges.iter().all(|edge| {
+            edge.kind == "EBXImport" && modified_preset_nodes.contains(&edge.from)
+        })
+    }).cloned().collect();
+
+    let removable_resources: BTreeSet<String> = graph.nodes.iter()
+        .filter(|node| node.kind == "resource")
+        .filter(|node| {
+            let edges = incoming(&node.id);
+            !edges.is_empty() && edges.iter().all(|edge| removable_ebx.contains(&edge.from))
+        })
+        .map(|node| node.id.clone())
+        .collect();
+    let removable_chunks: BTreeSet<String> = graph.nodes.iter()
+        .filter(|node| node.kind == "chunk")
+        .filter(|node| {
+            let edges = incoming(&node.id);
+            !edges.is_empty() && edges.iter().all(|edge| removable_resources.contains(&edge.from))
+        })
+        .map(|node| node.id.clone())
+        .collect();
+
+    let ebx_paths: BTreeSet<String> = graph.nodes.iter()
+        .filter(|node| removable_ebx.contains(&node.id))
+        .filter_map(|node| node.path.as_deref())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let resources: BTreeSet<(u64, u32)> = graph.nodes.iter()
+        .filter(|node| removable_resources.contains(&node.id))
+        .filter_map(|node| Some((
+            u64::from_str_radix(node.resource_id.as_deref()?.trim_start_matches("0x"), 16).ok()?,
+            u32::from_str_radix(node.resource_type.as_deref()?.trim_start_matches("0x"), 16).ok()?,
+        )))
+        .collect();
+    let chunks: BTreeSet<String> = graph.nodes.iter()
+        .filter(|node| removable_chunks.contains(&node.id))
+        .filter_map(|node| node.chunk_guid.as_deref())
+        .map(str::to_ascii_lowercase)
+        .collect();
+
+    assets.retain(|asset| match asset.kind {
+        1 => !ebx_paths.contains(&asset.name.to_ascii_lowercase()),
+        2 => !resources.contains(&(asset.res_rid, asset.res_type)),
+        3 => !chunks.contains(&asset.name.to_ascii_lowercase()),
+        _ => true,
+    });
+}
+
+fn rewire_item_thumbnails_to_donor(
+    assets: &mut [ProjectAsset],
+    item_path: &str,
+    donor_item: &Document,
+) -> Result<(), Box<dyn Error>> {
+    let item_asset = assets.iter_mut()
+        .find(|asset| asset.kind == 1 && asset.name.eq_ignore_ascii_case(item_path))
+        .ok_or_else(|| format!("The project does not contain its source item EBX {item_path}."))?;
+    let mut item = ebx::read(&item_asset.data)?;
+    if item.root_type != thumbnail::ITEM || donor_item.root_type != thumbnail::ITEM {
+        return Err("Source and ReSkate donor items must both be DelMarBaseItemAsset documents.".into());
+    }
+    for field in ["Thumbnail", "ThumbnailLarge"] {
+        let source_slot = external_import_slot(&item, field, "source item")?;
+        let donor_slot = external_import_slot(donor_item, field, "ReSkate donor item")?;
+        item.imports[source_slot] = donor_item.imports[donor_slot];
+    }
+    item_asset.data = ebx::write(&item)?;
+    Ok(())
 }
 
 fn source_shape_target_chunks(
