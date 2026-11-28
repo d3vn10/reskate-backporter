@@ -5420,6 +5420,16 @@ fn retarget_project_mesh_assets(
     }
 
     if mesh.bone_bounds.is_some() {
+        if let Some(bones) = mesh.bone_ids.as_mut() {
+            let mut seen: BTreeSet<u16> = bones.iter().copied().collect();
+            for &bone in bone_bounds.keys() {
+                let bone = u16::try_from(bone)
+                    .map_err(|_| -> Box<dyn Error> { format!("Target bone {bone} does not fit u16.").into() })?;
+                if seen.insert(bone) {
+                    bones.push(bone);
+                }
+            }
+        }
         let bone_ids: Vec<u16> = if let Some(bones) = &mesh.bone_ids {
             bones.clone()
         } else {
