@@ -3957,8 +3957,28 @@ fn project_assets_to_costume_fbmod(
             body,
         });
     }
+    let meshsets: Vec<&ProjectAsset> = assets.iter()
+        .filter(|asset| asset.kind == 2 && asset.res_type == MESHSET)
+        .collect();
+    if meshsets.len() != 1 {
+        return Err(format!(
+            "A costume FBMOD must contain exactly one MeshSet resource, found {}.",
+            meshsets.len()
+        ).into());
+    }
     if !mesh_chunk_seen {
         return Err("The source dependency graph did not identify a MeshSet LOD chunk; refusing to build costume additions against an arbitrary chunk.".into());
+    }
+    let meshset = meshset::read_resource(&meshsets[0].data, &meshsets[0].res_meta)?;
+    for lod in &meshset.lods {
+        let chunk_name = guid_text(&lod.chunk);
+        if !output.entries.iter().any(|entry| {
+            entry.name.eq_ignore_ascii_case(&chunk_name)
+                && matches!(&entry.body, Body::Chunk(_))
+                && entry.stored.is_some()
+        }) {
+            return Err(format!("MeshSet LOD chunk {chunk_name} is missing from the intermediate FBMOD.").into());
+        }
     }
     Ok(output)
 }
