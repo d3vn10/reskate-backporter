@@ -4604,49 +4604,126 @@ fn verify_render_skeleton_compatibility(
     Ok(())
 }
 
+fn donor_thumbnail_inputs_available(
+    reskate: &Source<'_>,
+    donor: &CostumeDonor<'_>,
+    donor_item: &Document,
+) -> Result<bool, Box<dyn Error>> {
+    let index = reskate.ebx_index(donor.toc, donor.bundle)?;
+    for field in ["Thumbnail", "ThumbnailLarge"] {
+        let slot = match external_import_slot(donor_item, field, "ReSkate donor item") {
+            Ok(slot) => slot,
+            Err(_) => return Ok(false),
+        };
+        let Some(cdn_entry) = index.get(&donor_item.imports[slot].file_guid) else {
+            return Ok(false);
+        };
+        let cdn = reskate.read_ebx(cdn_entry)?;
+        if cdn.root_type != "DingoCdnTexture" {
+            return Ok(false);
+        }
+        let texture_slot = match external_import_slot(&cdn, "Ref", &cdn_entry.name) {
+            Ok(slot) => slot,
+            Err(_) => return Ok(false),
+        };
+        if !index.contains_key(&cdn.imports[texture_slot].file_guid) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn apply_costume_donor_pipeline(
     source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
     source_found: &FoundAsset,
-    graph: &DependencyGraph,
+    source_graph: &DependencyGraph,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    donor_found: &FoundAsset,
+    donor_graph: &DependencyGraph,
     original_assets: Vec<ProjectAsset>,
     costume_name: &str,
-    donor_item: &str,
     oodle: &Oodle,
 ) -> Result<(Vec<ProjectAsset>, String), Box<dyn Error>> {
-    let donor = CostumeDonor {
+    let source_donor = CostumeDonor {
         toc: &source_found.entry.toc,
         bundle: &source_found.entry.bundle,
     };
+    let reskate_donor = CostumeDonor {
+        toc: &donor_found.entry.toc,
+        bundle: &donor_found.entry.bundle,
+    };
+
+    // Pictures come from the source item. CDN/texture EBX templates come from
+    // the ReSkate donor because set_thumbnail resolves those imports in donor.
     let source_item_thumbnails = match (
-        read_source_thumbnail(source, &donor, &source_found.document, "Thumbnail")?,
-        read_source_thumbnail(source, &donor, &source_found.document, "ThumbnailLarge")?,
+        read_source_thumbnail(source, &source_donor, &source_found.document, "Thumbnail")?,
+        read_source_thumbnail(source, &source_donor, &source_found.document, "ThumbnailLarge")?,
     ) {
         (Some(small), Some(large)) => Some([small, large]),
         _ => None,
     };
     let can_rebuild_thumbnails = source_item_thumbnails.as_ref().is_some_and(|pictures| {
         source_thumbnail_assets_are_exclusive(
-            graph, &source_found.document.file_guid, &pictures[0], &pictures[1],
+            source_graph, &source_found.document.file_guid, &pictures[0], &pictures[1],
         )
-    });
+    }) && donor_thumbnail_inputs_available(reskate, &reskate_donor, &donor_found.document)?;
+
     let mut assets = original_assets;
     if can_rebuild_thumbnails {
         let pictures = source_item_thumbnails.as_ref().expect("thumbnail availability was checked");
-        let remove: BTreeSet<(u32, String)> = pictures.iter().flat_map(|thumbnail| [
-            (1, thumbnail.cdn_name.to_ascii_lowercase()),
-            (1, thumbnail.texture_name.to_ascii_lowercase()),
-            (2, thumbnail.texture_name.to_ascii_lowercase()),
-            (3, thumbnail.chunk_name.to_ascii_lowercase()),
+        let remove: BTreeSet<(u32, String)> = pictures.iter().flat_map(|picture| [
+            (1, picture.cdn_name.to_ascii_lowercase()),
+            (1, picture.texture_name.to_ascii_lowercase()),
+            (2, picture.texture_name.to_ascii_lowercase()),
+            (3, picture.chunk_name.to_ascii_lowercase()),
         ]).collect();
         assets.retain(|asset| !remove.contains(&(asset.kind, asset.name.to_ascii_lowercase())));
+        rewire_item_thumbnails_to_donor(
+            &mut assets,
+            &source_found.entry.name,
+            &donor_found.document,
+        )?;
     }
-    let mut mod_file = project_assets_to_costume_fbmod(&assets, &source_found.entry.name, GAME_VERSION)?;
-    let repaired = presets::repair(&mut mod_file, Some(oodle))?;
-    let replacements = build_source_texture_replacements(source, &donor, &mod_file, oodle)?;
-    let retextured = costume_textures::retexture(
-        &mut mod_file, source, Some(oodle), &donor, costume_name,
-        &|name| replacements.get(name), HeaderUnknowns::Zero,
+
+    // Rewire each source AP's eligible texture imports to matching donor texture
+    // templates. The source bytes become Replacement values; unpaired or shared
+    // source textures remain in the graph as ordinary dependencies.
+    let (replacements_by_role, rewired_texture_nodes, modified_preset_nodes) =
+        rewire_presets_to_donor_textures(
+            source,
+            source_index,
+            source_graph,
+            reskate,
+            reskate_index,
+            donor_graph,
+            &reskate_donor,
+            &mut assets,
+        )?;
+    remove_redirected_source_texture_dependencies(
+        &mut assets,
+        source_graph,
+        &rewired_texture_nodes,
+        &modified_preset_nodes,
     )?;
+
+    // From this point onward the FBMOD has source item/AP/mesh data, but its AP
+    // imports and item thumbnail imports point into the selected ReSkate donor.
+    let mut mod_file = project_assets_to_costume_fbmod(
+        &assets, &source_found.entry.name, GAME_VERSION,
+    )?;
+    let repaired = presets::repair(&mut mod_file, Some(oodle))?;
+    let retextured = costume_textures::retexture(
+        &mut mod_file,
+        reskate,
+        Some(oodle),
+        &reskate_donor,
+        costume_name,
+        &|name| source_texture_role(name).and_then(|role| replacements_by_role.get(&role)),
+        HeaderUnknowns::Zero,
+    )?;
+
     let thumbnailed = if can_rebuild_thumbnails {
         let pictures = source_item_thumbnails.as_ref().expect("thumbnail availability was checked");
         let thumbnails = thumbnail::Thumbnails {
@@ -4654,7 +4731,12 @@ fn apply_costume_donor_pipeline(
             large: pictures[1].picture.clone(),
         };
         Some(thumbnail::set_thumbnail(
-            &mut mod_file, source, Some(oodle), &donor, costume_name, &thumbnails,
+            &mut mod_file,
+            reskate,
+            Some(oodle),
+            &reskate_donor,
+            costume_name,
+            &thumbnails,
             thumbnail::Choices {
                 header_unknowns: HeaderUnknowns::Zero,
                 content_hash: thumbnail::CdnContentHash::Donor,
@@ -4663,9 +4745,9 @@ fn apply_costume_donor_pipeline(
     } else {
         None
     };
-    // This path copies the source MeshSet and its own target chunks together. Those
-    // chunks already describe this exact mesh; neutralising them would erase the
-    // source cosmetic's body-shape deformation. Validate and preserve them unchanged.
+
+    // The source MeshSet and its own target chunks are copied together. The
+    // source-authored body-shape data must not be neutralised as donor data.
     let source_shape_chunks = source_shape_target_chunks(&mod_file, oodle)?;
     mod_file.drop_unused_payloads();
     let encoded = fbmod::write(&mod_file)?;
@@ -4673,44 +4755,51 @@ fn apply_costume_donor_pipeline(
     if checked != mod_file {
         return Err("Costume FBMOD failed its write/read round-trip equality check.".into());
     }
+
     let final_assets = project_assets_from_costume_fbmod(&checked, &assets)?;
     let mut report = String::new();
     let _ = writeln!(report, "Primase ReSkate costume donor pipeline");
     let _ = writeln!(report, "=====================================");
     let _ = writeln!(report, "Source item: {}", source_found.entry.name);
-    let _ = writeln!(report, "Source donor bundle: {}/{}", donor.toc, donor.bundle);
-    let _ = writeln!(report, "ReSkate donor item used for comparison: {donor_item}");
+    let _ = writeln!(report, "Source bundle: {}/{}", source_donor.toc, source_donor.bundle);
+    let _ = writeln!(report, "ReSkate donor item: {}", donor_found.entry.name);
+    let _ = writeln!(report, "ReSkate donor bundle: {}/{}", reskate_donor.toc, reskate_donor.bundle);
     let _ = writeln!(report, "Costume identity: {costume_name}");
     let _ = writeln!(report, "Appearance presets repaired: {}", repaired.len());
     for item in &repaired {
         let _ = writeln!(report, "  {}: {} fixup slot(s)", item.preset, item.slots.len());
     }
-    let _ = writeln!(report, "Texture roles rebuilt: {}", retextured.assets.len());
+    let _ = writeln!(report, "Source texture roles matched to donor templates: {}", replacements_by_role.len());
+    for role in replacements_by_role.keys() {
+        let _ = writeln!(report, "  {role}");
+    }
+    let _ = writeln!(report, "Source texture EBXs redirected: {}", rewired_texture_nodes.len());
+    let _ = writeln!(report, "Source appearance presets updated: {}", modified_preset_nodes.len());
+    let _ = writeln!(report, "New donor-based texture assets: {}", retextured.assets.len());
     for (asset, donors) in &retextured.assets {
         let _ = writeln!(report, "  {asset} <- {}", donors.join(", "));
     }
-    let _ = writeln!(report, "Donor textures kept as source dependencies: {}", retextured.kept.len());
+    let _ = writeln!(report, "Donor texture imports left unchanged: {}", retextured.kept.len());
     for name in &retextured.kept {
         let _ = writeln!(report, "  {name}");
     }
     if let Some(report_thumbnails) = &thumbnailed {
-        let _ = writeln!(report, "Thumbnails rebuilt: {}", report_thumbnails.thumbnails.len());
+        let _ = writeln!(report, "Source thumbnails rebuilt with donor templates: {}", report_thumbnails.thumbnails.len());
         for image in &report_thumbnails.thumbnails {
             let _ = writeln!(report, "  {}: {} <- {}", image.field, image.texture, image.donor);
         }
     } else {
-        let _ = writeln!(report, "Thumbnails retained from the dependency graph: source CDN assets were unavailable to the helper or could not be proven exclusive to this item.");
+        let _ = writeln!(report, "Source thumbnail dependencies retained: donor CDN/texture templates were unavailable in the selected donor bundle or source sharing could not be excluded.");
     }
     let _ = writeln!(report, "Source body-shape target chunks preserved: {}", source_shape_chunks.len());
     for (name, sections) in &source_shape_chunks {
         let _ = writeln!(report, "  {name}: {sections} section(s)");
     }
-    let _ = writeln!(report, "No donor morph neutralisation was applied because the source mesh and its own targets were copied together.");
+    let _ = writeln!(report, "No donor morph neutralisation was applied because source mesh and source target chunks were copied together.");
     let _ = writeln!(report, "Processed FBMOD entries: {}", checked.entries.iter().filter(|entry| !matches!(entry.body, Body::Embedded)).count());
     let _ = writeln!(report, "FBPROJECT assets: {}", final_assets.len());
     Ok((final_assets, report))
 }
-
 
 #[derive(Serialize)]
 struct ItemCollectionRegistration {
@@ -5069,11 +5158,15 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let costume_name = costume_asset_name(&source_found[0].document, &source_item)?;
     let (project_assets, costume_pipeline_report) = apply_costume_donor_pipeline(
         &source,
+        &source_index,
         &source_found[0],
         &source_graph,
+        &reskate,
+        &reskate_index,
+        &donor_found[0],
+        &donor_graph,
         project_assets,
         &costume_name,
-        &donor_item,
         &oodle,
     )?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
