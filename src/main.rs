@@ -4807,9 +4807,11 @@ fn write_mesh_element(
     let stream = usize::from(element.stream);
     let stride = usize::from(*section.decl.strides.get(stream)
         .ok_or_else(|| format!("{} usage {usage} names missing stream {stream}.", section.name))?);
-    let start = section.stream_offset(stream)
-        .ok_or_else(|| format!("{} usage {usage} has no stream offset.", section.name))?
-        .checked_add(usize::from(element.offset))
+    let prior_stride: usize = section.decl.strides[..stream]
+        .iter().map(|stride| usize::from(*stride)).sum();
+    let start = usize::try_from(section.vertex_offset)?
+        .checked_add(prior_stride.checked_mul(vertices).ok_or("Vertex stream offset overflow")?)
+        .and_then(|offset| offset.checked_add(usize::from(element.offset)))
         .ok_or("Vertex element offset overflow")?;
 
     for vertex in 0..vertices {
