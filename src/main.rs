@@ -5087,6 +5087,129 @@ fn register_source_item_in_reskate_collection(
     Ok((registration, reskate_location, reskate_collection))
 }
 
+
+/// Validate the finished project's references against its own entries and the
+/// installed ReSkate data before writing an FBPROJECT. This catches stale
+/// imports left by a transformation and incomplete resource/chunk closures.
+fn validate_project_dependencies(
+    assets: &[ProjectAsset],
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+) -> Result<(), Box<dyn Error>> {
+    let mut ebx_documents: BTreeMap<[u8; 16], Document> = BTreeMap::new();
+    let mut resource_types: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut project_chunks = BTreeSet::new();
+
+    for asset in assets {
+        match asset.kind {
+            1 => {
+                let document = ebx::read(&asset.data)?;
+                if document.file_guid != asset.id {
+                    return Err(format!(
+                        "Project EBX {} stores file GUID {}, but its FBPROJECT identity is {}.",
+                        asset.name,
+                        guid_text(&document.file_guid),
+                        guid_text(&asset.id),
+                    ).into());
+                }
+                if let Some(previous) = ebx_documents.insert(asset.id, document.clone()) {
+                    if previous != document {
+                        return Err(format!(
+                            "Project contains conflicting EBX documents with file GUID {}.",
+                            guid_text(&asset.id),
+                        ).into());
+                    }
+                }
+            }
+            2 => {
+                if let Some(previous) = resource_types.insert(asset.res_rid, asset.res_type) {
+                    if previous != asset.res_type {
+                        return Err(format!(
+                            "Project resource ID {:#018x} is used with both types {previous:#010x} and {:#010x}.",
+                            asset.res_rid, asset.res_type,
+                        ).into());
+                    }
+                }
+            }
+            3 => {
+                let raw = guid_byte_orders(&asset.name)?.1;
+                if raw != asset.id {
+                    return Err(format!(
+                        "Project chunk {} has inconsistent name and GUID bytes.",
+                        asset.name,
+                    ).into());
+                }
+                project_chunks.insert(hex(&asset.id).to_ascii_lowercase());
+            }
+            _ => return Err(format!("Unknown project asset kind {} for {}.", asset.kind, asset.name).into()),
+        }
+    }
+
+    let mut external_documents = HashMap::new();
+    for (file_guid, document) in &ebx_documents {
+        for import in &document.imports {
+            let target_document = if let Some(project_document) = ebx_documents.get(&import.file_guid) {
+                project_document.clone()
+            } else {
+                cached_document_by_guid(reskate, reskate_index, &import.file_guid, &mut external_documents)?
+                    .map(|(_, document)| document)
+                    .ok_or_else(|| format!(
+                        "Project EBX {} imports missing file GUID {}.",
+                        guid_text(file_guid), guid_text(&import.file_guid),
+                    ))?
+            };
+            if !target_document.instances.iter().any(|instance| {
+                instance.exported && instance.guid == import.class_guid
+            }) {
+                return Err(format!(
+                    "Project EBX {} imports class GUID {} from {}, but that document has no matching exported instance.",
+                    guid_text(file_guid),
+                    guid_text(&import.class_guid),
+                    guid_text(&import.file_guid),
+                ).into());
+            }
+        }
+
+        for rid in collect_resource_ids(document) {
+            if !resource_types.contains_key(&rid)
+                && !reskate_index.by_resource_id.contains_key(&rid) {
+                return Err(format!(
+                    "Project EBX {} references resource ID {rid:#018x}, absent from both the project and ReSkate.",
+                    guid_text(file_guid),
+                ).into());
+            }
+        }
+    }
+
+    for asset in assets.iter().filter(|asset| asset.kind == 2) {
+        let required_chunks: Vec<[u8; 16]> = if asset.res_type == TEXTURE {
+            vec![texture::read(&asset.data)?.chunk]
+        } else if asset.res_type == MESHSET {
+            meshset::read_resource(&asset.data, &asset.res_meta)?
+                .lods
+                .into_iter()
+                .map(|lod| lod.chunk)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        for chunk in required_chunks {
+            let key = hex(&chunk).to_ascii_lowercase();
+            if !project_chunks.contains(&key) && !reskate_index.by_chunk_guid.contains_key(&key) {
+                return Err(format!(
+                    "Project resource {} ({:#018x}) references missing chunk {}.",
+                    asset.name,
+                    asset.res_rid,
+                    guid_text(&chunk),
+                ).into());
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if args.len() != 6 {
         return Err(
@@ -5194,6 +5317,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &costume_name,
         &oodle,
     )?;
+    validate_project_dependencies(&project_assets, &reskate, &reskate_index)?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
     fs::write(output_dir.join("costume_pipeline_report.txt"), costume_pipeline_report)?;
     registration.output_project = project_path.display().to_string();
