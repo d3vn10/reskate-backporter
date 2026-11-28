@@ -3211,7 +3211,7 @@ fn merge_bundle_ref_table(
             // full-path and leaf-hash rows together, without changing other rows.
             let mut updated = 0usize;
             for row in &mut rows {
-                if bundle_ref_text(base_data, base.pool, base.bundles, row.token, 0)? == *path {
+                if bundle_ref_text(base_data, base.pool, base.bundles, row.token, 0)?.eq(path) {
                     row.bundle = target_bundle;
                     updated += 1;
                 }
