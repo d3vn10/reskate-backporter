@@ -5158,18 +5158,28 @@ fn retarget_project_mesh_assets(
     let meta: &[u8; 16] = assets[mesh_index].res_meta.as_slice().try_into()
         .map_err(|_| "Source MeshSet resource metadata is not 16 bytes")?;
     let mut mesh = meshset::read_resource(&assets[mesh_index].data, meta)?;
-    match mesh.mesh_type() {
-        Some(meshset::MeshType::Skinned | meshset::MeshType::Composite) => {}
-        Some(meshset::MeshType::Rigid) => {
+    let mesh_type = mesh.mesh_type()
+        .ok_or("The source MeshSet has an unknown mesh type; refusing to retarget its skin.")?;
+    match mesh_type {
+        meshset::MeshType::Skinned | meshset::MeshType::Composite => {}
+        meshset::MeshType::Rigid => {
             return Ok((false, "The source MeshSet is rigid; its geometry is carried over unchanged.".to_owned()));
         }
-        None => return Err("The source MeshSet has an unknown mesh type; refusing to retarget its skin.".into()),
     }
     let mut chunk_data = BTreeMap::<usize, Vec<u8>>::new();
     let mut pending = Vec::<PendingMeshSection>::new();
 
     for lod_index in 0..mesh.lods.len() {
         let lod = mesh.lods[lod_index].clone();
+        match mesh_type {
+            meshset::MeshType::Skinned if lod.bone_map.is_none() => {
+                return Err(format!("Skinned MeshSet LOD {lod_index} has no bone map.").into());
+            }
+            meshset::MeshType::Composite if lod.bone_masks.is_none() => {
+                return Err(format!("Composite MeshSet LOD {lod_index} has no section bone masks.").into());
+            }
+            _ => {}
+        }
         if lod.chunk.iter().all(|byte| *byte == 0) {
             return Err(format!(
                 "MeshSet LOD {lod_index} stores inline geometry in its tail; retargeting this non-chunk LOD is not implemented."
@@ -5186,13 +5196,16 @@ fn retarget_project_mesh_assets(
 
         for section_index in 0..lod.sections.len() {
             let section = &lod.sections[section_index];
+            if section.primitive_type() != Some(meshset::PrimitiveType::TriangleList) {
+                return Err(format!("{} is not a triangle-list section; refusing to retarget its geometry.", section.name).into());
+            }
             let decoded = frostbite_geometry::decode(data, &lod, section)?;
             let blend_indices = decoded.raw.iter()
                 .find(|raw| raw.usage == meshset::usage::BLEND_INDICES);
             let blend_weights = decoded.raw.iter()
                 .find(|raw| raw.usage == meshset::usage::BLEND_WEIGHTS);
             if blend_indices.is_none() && blend_weights.is_none() {
-                continue;
+                return Err(format!("{} has no blend-index or blend-weight streams in a skinned/composite MeshSet.", section.name).into());
             }
             let (Some(blend_indices), Some(blend_weights)) = (blend_indices, blend_weights) else {
                 return Err(format!("{} has only one of its blend-index and blend-weight streams.", section.name).into());
