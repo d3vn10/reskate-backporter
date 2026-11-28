@@ -5013,7 +5013,7 @@ fn update_section_measures(
     let part = frostbite_formats::rigid::Part {
         material: section.name.clone(),
         key: section.key,
-        slot: section.record.get(0x1c).copied().unwrap_or(0),
+        slot: 0,
         positions,
         normals,
         tangents,
