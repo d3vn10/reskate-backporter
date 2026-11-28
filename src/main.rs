@@ -5672,7 +5672,8 @@ fn apply_costume_donor_pipeline(
         &modified_preset_nodes,
     )?;
 
-    // From this point onward the FBMOD has source item/AP/mesh data, but its AP
+    // The FBMOD carries source item/AP data and only those mesh/resource
+    // dependencies not already available byte-for-byte in ReSkate. Its AP
     // imports and item thumbnail imports point into the selected ReSkate donor.
     let mut mod_file = project_assets_to_costume_fbmod(
         &assets, &source_found.entry.name, GAME_VERSION,
