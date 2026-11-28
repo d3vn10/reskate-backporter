@@ -519,7 +519,7 @@ fn run_inspect_external_refs(args: Vec<std::ffi::OsString>) -> Result<(), Box<dy
     let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
     let source = Source { folder: &folder, base: Some(&folder), oodle: Some(&oodle) };
 
-    let (index, _unread) = get_or_build_index(cached_index, &source, &folder, "source")?;
+    let (index, unread) = get_or_build_index(cached_index, &source, &folder, "source")?;
     let candidates = load_target_candidates(&source, &index, &collection_path)?;
     if candidates.len() != 1 {
         return Err(format!("Expected exactly one EBX named {collection_path}, found {}.", candidates.len()).into());
