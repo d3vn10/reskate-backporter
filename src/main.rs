@@ -4785,6 +4785,9 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let mut registration_summary = String::new();
     let _ = writeln!(registration_summary, "Source collection: {}", registration.source_collection);
     let _ = writeln!(registration_summary, "ReSkate collection: {}", registration.reskate_collection);
+    let _ = writeln!(registration_summary, "ReSkate donor: {donor_item}");
+    let _ = writeln!(registration_summary, "Target bundle: {donor_bundle}");
+    let _ = writeln!(registration_summary, "Target superbundle: {donor_superbundle}");
     let _ = writeln!(registration_summary, "Item: {}", registration.item_path);
     let _ = writeln!(registration_summary, "File GUID: {}", registration.item_file_guid);
     let _ = writeln!(registration_summary, "Class GUID: {}", registration.item_class_guid);
@@ -4810,6 +4813,8 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let _ = writeln!(text_report, "===============================================");
     let _ = writeln!(text_report, "Source cosmetic: {source_item}");
     let _ = writeln!(text_report, "ReSkate donor:   {donor_item}");
+    let _ = writeln!(text_report, "Target bundle:   {donor_bundle}");
+    let _ = writeln!(text_report, "Target superbundle: {donor_superbundle}");
     let _ = writeln!(text_report, "Source graph nodes: {}", report.source_dependency_nodes);
     let _ = writeln!(text_report, "Donor graph nodes:  {}", report.donor_dependency_nodes);
     let _ = writeln!(text_report, "Source unreadable manifest entries: {}", source_unread.len());
