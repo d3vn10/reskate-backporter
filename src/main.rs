@@ -5196,9 +5196,6 @@ fn retarget_project_mesh_assets(
 
         for section_index in 0..lod.sections.len() {
             let section = &lod.sections[section_index];
-            if !matches!(section.primitive_type(), Some(meshset::PrimitiveType::TriangleList)) {
-                return Err(format!("{} is not a triangle-list section; refusing to retarget its geometry.", section.name).into());
-            }
             let decoded = frostbite_geometry::decode(data, &lod, section)?;
             let blend_indices = decoded.raw.iter()
                 .find(|raw| raw.usage == meshset::usage::BLEND_INDICES);
