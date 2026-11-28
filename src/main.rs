@@ -30,7 +30,7 @@ use primase_frostbite::geometry as frostbite_geometry;
 use primase_foundations::compress::oodle::{Oodle, Version};
 use primase_reskate::{
     game::skeleton::{read_skeleton, SkateSkeletonAsset},
-    costume::{self, morphs, presets, thumbnail},
+    costume::{morphs, presets, thumbnail},
     costume::textures::{self as costume_textures, Donor as CostumeDonor, HeaderUnknowns, Replacement},
     write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE},
 };
@@ -5357,7 +5357,6 @@ fn retarget_project_mesh_assets(
         meshset::MeshType::Rigid => {
             return Ok((false, "The source MeshSet is rigid; its geometry is carried over unchanged.".to_owned()));
         }
-        _ => return Err(format!("Unsupported source MeshSet type {mesh_type:?} for skin retargeting.").into()),
     }
     let mut chunk_data = BTreeMap::<usize, Vec<u8>>::new();
     let mut pending = Vec::<PendingMeshSection>::new();
@@ -5784,6 +5783,7 @@ fn apply_costume_donor_pipeline(
     source_found: &FoundAsset,
     source_graph: &DependencyGraph,
     reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
     donor_found: &FoundAsset,
     donor_graph: &DependencyGraph,
     original_assets: Vec<ProjectAsset>,
@@ -5856,7 +5856,7 @@ fn apply_costume_donor_pipeline(
         source_graph,
         &rewired_texture_nodes,
         &modified_preset_nodes,
-    )?;
+    );
 
     // The FBMOD carries source item/AP data and dependencies without a matching
     // ReSkate resource name/type. References to reused ReSkate resources have
@@ -6132,7 +6132,7 @@ fn append_item_to_collection(
     let import_index = if let Some((index, _)) = existing.first() {
         *index
     } else {
-        collection.imports.push(ebx::ImportReference {
+        collection.imports.push(ImportReference {
             file_guid: item_file_guid,
             class_guid: item_class_guid,
         });
@@ -6546,6 +6546,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &source_found[0],
         &source_graph,
         &reskate,
+        &reskate_index,
         &donor_found[0],
         &donor_graph,
         project_assets,
