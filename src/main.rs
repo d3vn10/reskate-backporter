@@ -509,7 +509,7 @@ fn run_inspect_external_refs(args: Vec<std::ffi::OsString>) -> Result<(), Box<dy
     if args.len() != 4 {
         return Err("Usage: reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>".into());
     }
-    let data_root = PathBuf::from(&args[0]);
+    let (data_root, cached_index) = resolve_index_input(PathBuf::from(&args[0]))?;
     let oodle_path = PathBuf::from(&args[1]);
     let output_dir = PathBuf::from(&args[2]);
     let collection_path = args[3].to_string_lossy().into_owned();
@@ -519,9 +519,7 @@ fn run_inspect_external_refs(args: Vec<std::ffi::OsString>) -> Result<(), Box<dy
     let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
     let source = Source { folder: &folder, base: Some(&folder), oodle: Some(&oodle) };
 
-    println!("Indexing EBX assets...");
-    let mut unread = Vec::new();
-    let index = build_global_index(&source, &folder, &mut unread)?;
+    let (index, _unread) = get_or_build_index(cached_index, &source, &folder, "source")?;
     let candidates = load_target_candidates(&source, &index, &collection_path)?;
     if candidates.len() != 1 {
         return Err(format!("Expected exactly one EBX named {collection_path}, found {}.", candidates.len()).into());
