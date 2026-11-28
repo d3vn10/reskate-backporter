@@ -4155,7 +4155,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(2);
     };
     if first_arg == "index" {
-        return run_index(args.collect());\n    }\n    if first_arg == "discover" {
+        return run_index(args.collect());
+    }\n    if first_arg == "discover" {
         return run_discovery(args.collect());
     }
     if first_arg == "compare" {
