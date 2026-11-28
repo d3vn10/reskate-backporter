@@ -310,7 +310,7 @@ fn save_index_cache(
         unreadable_documents: index.unreadable_documents,
         unread: unread.to_vec(),
     };
-    let payload = bincode::serialize(&cache)?;
+    let payload = serde_json::to_vec(&cache)?;
     let mut bytes = Vec::with_capacity(INDEX_CACHE_MAGIC.len() + 4 + payload.len());
     bytes.extend_from_slice(INDEX_CACHE_MAGIC);
     bytes.extend_from_slice(&INDEX_CACHE_VERSION.to_le_bytes());
@@ -329,7 +329,7 @@ fn load_index_cache(path: &Path) -> Result<(PathBuf, GlobalAssetIndex, Vec<Strin
     if version != INDEX_CACHE_VERSION {
         return Err(format!("Index cache version {version} is not supported (expected {INDEX_CACHE_VERSION}). Rebuild it with the index command.").into());
     }
-    let cache: IndexCache = bincode::deserialize(&bytes[12..])?;
+    let cache: IndexCache = serde_json::from_slice(&bytes[12..])?;
     if cache.version != INDEX_CACHE_VERSION {
         return Err(format!("Index cache payload version {} does not match its header.", cache.version).into());
     }
@@ -362,7 +362,7 @@ fn load_index_cache(path: &Path) -> Result<(PathBuf, GlobalAssetIndex, Vec<Strin
 }
 
 fn is_index_cache(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("bin"))
+    path.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("bin"))
 }
 
 fn run_index(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
