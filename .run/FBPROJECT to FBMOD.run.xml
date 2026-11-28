@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="FBPROJECT to FBMOD" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+    <option name="command" value="run --bin fbproject-to-fbmod -- &quot;$PROJECT_DIR$/out/input.fbproject&quot; &quot;$PROJECT_DIR$/out/converted.fbmod&quot;" />
+    <option name="workingDirectory" value="$PROJECT_DIR$" />
+    <option name="channel" value="DEFAULT" />
+    <option name="allFeatures" value="false" />
+    <option name="emulateTerminal" value="false" />
+    <option name="withSudo" value="false" />
+    <option name="backtrace" value="SHORT" />
+    <method v="2" />
+  </configuration>
+</component>
