@@ -14,20 +14,53 @@ use frostbite_formats::{
     ebx::{self, Document, Pointer, Value},
     fbmod::{self, Body, Entry, Fbmod, Stored},
     folder::{Folder, Source},
+    toc::Loc,
     guid_text, hex, meshset, texture,
     listing::Listed,
     names::GuidNames,
     MESHSET, TEXTURE,
 };
 use primase_foundations::compress::oodle::{Oodle, Version};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use primase_reskate::write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE};
+
+const INDEX_CACHE_MAGIC: &[u8; 8] = b"RSBIDX01";
+const INDEX_CACHE_VERSION: u32 = 1;
 
 const DEFAULT_ITEM: &str = "items/cust_tops/own_topshirt_dickies_croptightbaseball_00002";
 const MAX_UNREAD_IN_REPORT: usize = 25;
 const MAX_LOCATIONS_PER_ASSET: usize = 4;
 const MAX_LODS_TO_PRINT: usize = 8;
 const MAX_MATERIAL_NAMES: usize = 16;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedEntry {
+    toc: String,
+    bundle: String,
+    kind: u8,
+    index: u64,
+    name: String,
+    resource_type: Option<u32>,
+    resource_id: Option<u64>,
+    size: u32,
+    file_loc: u64,
+    file_offset: u32,
+    stored_size: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndexCache {
+    version: u32,
+    data_root: PathBuf,
+    guid_names: Vec<([u8; 16], String)>,
+    by_name: Vec<(String, Vec<CachedEntry>)>,
+    by_basename: Vec<(String, Vec<CachedEntry>)>,
+    by_resource_id: Vec<(u64, Vec<CachedEntry>)>,
+    by_chunk_guid: Vec<(String, Vec<CachedEntry>)>,
+    indexed_documents: usize,
+    unreadable_documents: usize,
+    unread: Vec<String>,
+}
 
 #[derive(Clone)]
 struct LocatedAsset {
@@ -218,6 +251,137 @@ fn build_global_index(
         indexed_documents,
         unreadable_documents,
     })
+}
+
+fn cache_entry(entry: &Listed) -> CachedEntry {
+    CachedEntry {
+        toc: entry.toc.clone(),
+        bundle: entry.bundle.clone(),
+        kind: match entry.kind { Kind::Ebx => 0, Kind::Res => 1, Kind::Chunk => 2 },
+        index: entry.index as u64,
+        name: entry.name.clone(),
+        resource_type: entry.resource_type,
+        resource_id: entry.resource_id,
+        size: entry.size,
+        file_loc: entry.file.0.encode(),
+        file_offset: entry.file.1,
+        stored_size: entry.file.2,
+    }
+}
+
+fn restore_entry(entry: CachedEntry) -> Result<Listed, Box<dyn Error>> {
+    let kind = match entry.kind {
+        0 => Kind::Ebx,
+        1 => Kind::Res,
+        2 => Kind::Chunk,
+        value => return Err(format!("Unknown cached asset kind {value}.").into()),
+    };
+    let index = usize::try_from(entry.index)?;
+    let loc = Loc::decode(entry.file_loc)
+        .ok_or_else(|| format!("Invalid cached CAS location: {:#x}", entry.file_loc))?;
+    Ok(Listed {
+        toc: entry.toc,
+        bundle: entry.bundle,
+        kind,
+        index,
+        name: entry.name,
+        resource_type: entry.resource_type,
+        resource_id: entry.resource_id,
+        size: entry.size,
+        file: (loc, entry.file_offset, entry.stored_size),
+    })
+}
+
+fn save_index_cache(
+    path: &Path,
+    data_root: &Path,
+    index: &GlobalAssetIndex,
+    unread: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let cache = IndexCache {
+        version: INDEX_CACHE_VERSION,
+        data_root: data_root.to_path_buf(),
+        guid_names: index.guid_names.iter().map(|(guid, name)| (*guid, name.to_owned())).collect(),
+        by_name: index.by_name.iter().map(|(key, rows)| (key.clone(), rows.iter().map(|row| cache_entry(&row.entry)).collect())).collect(),
+        by_basename: index.by_basename.iter().map(|(key, rows)| (key.clone(), rows.iter().map(|row| cache_entry(&row.entry)).collect())).collect(),
+        by_resource_id: index.by_resource_id.iter().map(|(key, rows)| (*key, rows.iter().map(|row| cache_entry(&row.entry)).collect())).collect(),
+        by_chunk_guid: index.by_chunk_guid.iter().map(|(key, rows)| (key.clone(), rows.iter().map(|row| cache_entry(&row.entry)).collect())).collect(),
+        indexed_documents: index.indexed_documents,
+        unreadable_documents: index.unreadable_documents,
+        unread: unread.to_vec(),
+    };
+    let payload = bincode::serialize(&cache)?;
+    let mut bytes = Vec::with_capacity(INDEX_CACHE_MAGIC.len() + 4 + payload.len());
+    bytes.extend_from_slice(INDEX_CACHE_MAGIC);
+    bytes.extend_from_slice(&INDEX_CACHE_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    fs::write(path, bytes)?;
+    println!("Saved index cache: {} ({:.1} MiB)", path.display(), fs::metadata(path)?.len() as f64 / 1_048_576.0);
+    Ok(())
+}
+
+fn load_index_cache(path: &Path) -> Result<(PathBuf, GlobalAssetIndex, Vec<String>), Box<dyn Error>> {
+    let bytes = fs::read(path)?;
+    if bytes.len() < 12 || &bytes[..8] != INDEX_CACHE_MAGIC {
+        return Err(format!("{} is not a valid ReSkate Backporter index cache.", path.display()).into());
+    }
+    let version = u32::from_le_bytes(bytes[8..12].try_into()?);
+    if version != INDEX_CACHE_VERSION {
+        return Err(format!("Index cache version {version} is not supported (expected {INDEX_CACHE_VERSION}). Rebuild it with the index command.").into());
+    }
+    let cache: IndexCache = bincode::deserialize(&bytes[12..])?;
+    if cache.version != INDEX_CACHE_VERSION {
+        return Err(format!("Index cache payload version {} does not match its header.", cache.version).into());
+    }
+    let mut guid_names = GuidNames::new();
+    for (guid, name) in cache.guid_names {
+        guid_names.insert(guid, &name);
+    }
+    let restore_rows = |rows: Vec<(String, Vec<CachedEntry>)>| -> Result<HashMap<String, Vec<LocatedAsset>>, Box<dyn Error>> {
+        rows.into_iter().map(|(key, entries)| {
+            let assets = entries.into_iter().map(|entry| Ok(LocatedAsset { entry: restore_entry(entry)? })).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+            Ok((key, assets))
+        }).collect()
+    };
+    let restore_numeric = |rows: Vec<(u64, Vec<CachedEntry>)>| -> Result<HashMap<u64, Vec<LocatedAsset>>, Box<dyn Error>> {
+        rows.into_iter().map(|(key, entries)| {
+            let assets = entries.into_iter().map(|entry| Ok(LocatedAsset { entry: restore_entry(entry)? })).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+            Ok((key, assets))
+        }).collect()
+    };
+    let index = GlobalAssetIndex {
+        guid_names,
+        by_name: restore_rows(cache.by_name)?,
+        by_basename: restore_rows(cache.by_basename)?,
+        by_resource_id: restore_numeric(cache.by_resource_id)?,
+        by_chunk_guid: restore_rows(cache.by_chunk_guid)?,
+        indexed_documents: cache.indexed_documents,
+        unreadable_documents: cache.unreadable_documents,
+    };
+    Ok((cache.data_root, index, cache.unread))
+}
+
+fn is_index_cache(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("bin"))
+}
+
+fn run_index(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+    if args.len() != 3 {
+        return Err("Usage: reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>".into());
+    }
+    let data_root = PathBuf::from(&args[0]);
+    let oodle_path = PathBuf::from(&args[1]);
+    let cache_path = PathBuf::from(&args[2]);
+    let folder = Folder::open(&data_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+    let source = Source { folder: &folder, base: Some(&folder), oodle: Some(&oodle) };
+    let mut unread = Vec::new();
+    let index = build_global_index(&source, &folder, &mut unread)?;
+    save_index_cache(&cache_path, &data_root, &index, &unread)?;
+    println!("Indexed EBX documents: {}", index.indexed_documents);
+    println!("Unreadable EBX documents: {}", index.unreadable_documents);
+    println!("Unread manifests: {}", unread.len());
+    Ok(())
 }
 
 fn load_target_candidates(
@@ -3972,14 +4136,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
-        eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
+        eprintln!("       reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>");\n        eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>");
         eprintln!("       reskate-backporter trace-guid <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <GUID> <generated .fbproject>");
         std::process::exit(2);
     };
-    if first_arg == "discover" {
+    if first_arg == "index" {\n        return run_index(args.collect());\n    }\n    if first_arg == "discover" {
         return run_discovery(args.collect());
     }
     if first_arg == "compare" {
@@ -4018,11 +4182,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .transpose()?
         .unwrap_or(DEFAULT_GRAPH_MAX_DEPTH);
 
-    let data_root = PathBuf::from(data_root);
+    let input_path = PathBuf::from(data_root);
     let oodle_path = PathBuf::from(oodle_path);
     let output_dir = PathBuf::from(output_dir);
     fs::create_dir_all(&output_dir)?;
 
+    let (data_root, cached_index) = if is_index_cache(&input_path) {
+        let (data_root, index, unread) = load_index_cache(&input_path)?;
+        println!("Loaded cached asset index: {}", input_path.display());
+        (data_root, Some((index, unread)))
+    } else {
+        (input_path, None)
+    };
     let folder = Folder::open(&data_root)?;
     let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
     let source = Source {
@@ -4035,8 +4206,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let empty_path = output_dir.join("empty.fbmod");
     write_fbmod(&empty_path, &empty)?;
 
-    let mut unread = Vec::new();
-    let index = build_global_index(&source, &folder, &mut unread)?;
+    let (index, unread) = match cached_index {
+        Some(cached) => cached,
+        None => {
+            let mut unread = Vec::new();
+            let index = build_global_index(&source, &folder, &mut unread)?;
+            (index, unread)
+        }
+    };
     let found = load_target_candidates(&source, &index, &target)?;
     if found.is_empty() {
         return Err(format!("Did not find {target} in the supplied Data folder.").into());
