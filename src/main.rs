@@ -3735,8 +3735,10 @@ fn build_bundle_ref_table_project_asset(
     )?;
     let rid = source_location.entry.resource_id
         .ok_or("Source bundle-reference table has no resource ID")?;
-    let bundles: Vec<String> = source_index.by_resource_id.get(&rid).into_iter().flatten()
-        .map(|location| location.entry.bundle.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    // The copied table is installed with this backport's donor-scoped
+    // registrations. Its source-game bundle name is not necessarily present
+    // in ReSkate and must not leak into the FBPROJECT bundle hash list.
+    let bundles = vec![donor_bundle.to_owned()];
     Ok(Some(ProjectAsset {
         kind: 2,
         added: true,
@@ -5091,6 +5093,68 @@ fn register_source_item_in_reskate_collection(
 /// Validate the finished project's references against its own entries and the
 /// installed ReSkate data before writing an FBPROJECT. This catches stale
 /// imports left by a transformation and incomplete resource/chunk closures.
+fn refresh_project_asset_links(
+    assets: &mut [ProjectAsset],
+    reskate_index: &GlobalAssetIndex,
+) -> Result<(), Box<dyn Error>> {
+    let mut ebx_names: BTreeMap<[u8; 16], String> = BTreeMap::new();
+    let mut resource_names: BTreeMap<u64, String> = BTreeMap::new();
+    for asset in assets.iter() {
+        match asset.kind {
+            1 => {
+                let document = ebx::read(&asset.data)?;
+                ebx_names.entry(document.file_guid).or_insert_with(|| asset.name.clone());
+            }
+            2 => {
+                resource_names.entry(asset.res_rid).or_insert_with(|| asset.name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    for asset in assets.iter_mut() {
+        let mut links = BTreeSet::new();
+        match asset.kind {
+            1 => {
+                let document = ebx::read(&asset.data)?;
+                for import in &document.imports {
+                    let name = ebx_names.get(&import.file_guid)
+                        .or_else(|| reskate_index.guid_names.get(&import.file_guid));
+                    if let Some(name) = name {
+                        links.insert(name.clone());
+                    }
+                }
+                for rid in collect_resource_ids(&document) {
+                    let name = resource_names.get(&rid).or_else(|| {
+                        reskate_index.by_resource_id.get(&rid)
+                            .and_then(|rows| rows.first())
+                            .map(|row| &row.entry.name)
+                    });
+                    if let Some(name) = name {
+                        links.insert(name.clone());
+                    }
+                }
+                for path in extract_asset_paths(&document) {
+                    links.insert(path.asset_name);
+                }
+            }
+            2 if asset.res_type == TEXTURE => {
+                let header = texture::read(&asset.data)?;
+                links.insert(guid_text(&header.chunk));
+            }
+            2 if asset.res_type == MESHSET => {
+                let set = meshset::read_resource(&asset.data, &asset.res_meta)?;
+                for lod in set.lods {
+                    links.insert(guid_text(&lod.chunk));
+                }
+            }
+            _ => {}
+        }
+        asset.links = links.into_iter().collect();
+    }
+    Ok(())
+}
+
 fn validate_project_dependencies(
     assets: &[ProjectAsset],
     reskate: &Source<'_>,
@@ -5317,6 +5381,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &costume_name,
         &oodle,
     )?;
+    refresh_project_asset_links(&mut project_assets.clone(), &reskate_index)?;
     validate_project_dependencies(&project_assets, &reskate, &reskate_index)?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
     fs::write(output_dir.join("costume_pipeline_report.txt"), costume_pipeline_report)?;
