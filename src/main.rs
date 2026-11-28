@@ -4803,7 +4803,7 @@ fn donor_texture_templates(
     donor_bundle: &str,
 ) -> Result<BTreeMap<String, DonorTextureTemplate>, Box<dyn Error>> {
     let bundle_index = reskate.ebx_index(donor_toc, donor_bundle)?;
-    let mut by_role = BTreeMap::new();
+    let mut by_role: BTreeMap<String, DonorTextureTemplate> = BTreeMap::new();
     let mut ambiguous = BTreeSet::new();
 
     for preset_node in donor_graph.nodes.iter()
