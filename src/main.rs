@@ -4619,7 +4619,8 @@ fn make_texture_project_assets(
 /// Map a texture asset's filename channel suffix to the canonical ReSkate texture role.
 /// This deliberately ignores unknown suffixes rather than guessing from arbitrary filenames.
 fn source_texture_role(path: &str) -> Option<String> {
-    let filename = path.rsplit(['/', '\\\\']).next()?;
+    let normalized_path = path.replace(char::from(92), "/");
+    let filename = normalized_path.rsplit('/').next()?;
     let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
     let (_, suffix) = stem.rsplit_once('_')?;
     let role = match suffix.to_ascii_lowercase().as_str() {
