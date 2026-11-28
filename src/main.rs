@@ -12,17 +12,23 @@ use std::{
 use frostbite_formats::{
     bundle::{Kind, ChunkMetaBody},
     ebx::{self, Document, Pointer, Value},
-    fbmod::{self, Body, Entry, Fbmod, Stored},
-    folder::{Folder, Source},
+    fbmod::{self, Body, ChunkInfo, Entry, Fbmod, ResInfo, Stored},
+    folder::{EbxEntry, Folder, Source},
     toc::Loc,
     guid_text, hex, meshset, texture,
     listing::Listed,
     names::GuidNames,
     MESHSET, TEXTURE,
 };
+use primase_core::TexFormat;
 use primase_foundations::compress::oodle::{Oodle, Version};
+use primase_reskate::{
+    costume::{self, morphs, presets, thumbnail},
+    costume::textures::{self as costume_textures, Donor as CostumeDonor, HeaderUnknowns, Replacement},
+    write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE},
+};
+use primase_texcodec::{Decoder as TextureDecoder, TexDecoder};
 use serde::{Deserialize, Serialize};
-use primase_reskate::write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE};
 
 const INDEX_CACHE_MAGIC: &[u8; 8] = b"RSBIDX01";
 const INDEX_CACHE_VERSION: u32 = 1;
@@ -2752,7 +2758,8 @@ fn graph_asset_to_project(
                 });
             let user_data = if path.eq_ignore_ascii_case(item_path) {
                 format!("reskate-cosmetic-addition:v1|donor={donor_item}")
-            } else if path.to_ascii_lowercase().ends_with("_ap") || references_texture {
+            } else if document.root_type == "AppearanceShaderExpressionPreset"
+                || path.to_ascii_lowercase().ends_with("_ap") || references_texture {
                 "reskate-cosmetic-addition:v1".to_owned()
             } else {
                 String::new()
@@ -2863,7 +2870,10 @@ fn graph_asset_to_project(
                             .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
                             == Some(TEXTURE)
                 });
-            let user_data = if is_texture_chunk {
+            let is_mesh_chunk = graph.edges.iter().any(|edge| edge.to == node.id && edge.kind == "MeshGeometryChunk");
+            let user_data = if is_mesh_chunk {
+                "reskate-cosmetic-mesh-chunk:v1".to_owned()
+            } else if is_texture_chunk {
                 "reskate-cosmetic-texture:v1".to_owned()
             } else {
                 String::new()
@@ -3729,6 +3739,587 @@ fn build_project_assets(
     Ok(assets)
 }
 
+
+/// The EBX name of the costume is the identity used by Primase's costume texture and thumbnail writers.
+fn costume_asset_name(document: &Document, fallback_path: &str) -> Result<String, Box<dyn Error>> {
+    let from_document = document.instances.first()
+        .and_then(|instance| instance.object.as_ref())
+        .and_then(|object| object.field("Name"))
+        .and_then(|value| match value {
+            Value::Str(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let value = if from_document.trim().is_empty() {
+        fallback_path.rsplit('/').next().unwrap_or(fallback_path).to_owned()
+    } else {
+        from_document
+    };
+    let normalized = value.replace('\\', "/");
+    let leaf = normalized.rsplit('/').next().unwrap_or(&normalized);
+    let name = leaf.strip_prefix("own_").unwrap_or(leaf).to_owned();
+    if name.is_empty() || name.contains('\0') {
+        return Err(format!("Could not derive a valid costume asset name from {fallback_path}.").into());
+    }
+    Ok(name)
+}
+
+fn project_assets_to_costume_fbmod(
+    assets: &[ProjectAsset],
+    title: &str,
+    game_version: u32,
+) -> Result<Fbmod, Box<dyn Error>> {
+    let mut ordered: Vec<&ProjectAsset> = assets.iter().collect();
+    // Primase's costume Base takes the first chunk's added-bundle list. Put an actual
+    // MeshSet LOD chunk first so texture and thumbnail chunks join the costume mesh's bundles.
+    ordered.sort_by_key(|asset| {
+        if asset.kind == 3 && asset.user_data == "reskate-cosmetic-mesh-chunk:v1" {
+            0
+        } else if asset.kind == 3 {
+            2
+        } else {
+            1
+        }
+    });
+
+    let mut output = blank_mod(title, "ReSkate Backporter", game_version);
+    let mut mesh_chunk_seen = false;
+    for asset in ordered {
+        let payload = output.add_payload(&asset.data)?;
+        let bundles = asset.bundles.iter().map(|name| bundle_hash(name)).collect();
+        let stored = Some(Stored {
+            index: payload,
+            size: u64::try_from(asset.data.len())?,
+            flags: if asset.added { 8 } else { 0 },
+            handler: 0,
+            user: asset.user_data.clone(),
+        });
+        let body = match asset.kind {
+            1 => Body::Ebx,
+            2 => Body::Res(ResInfo {
+                res_type: asset.res_type,
+                rid: asset.res_rid,
+                meta: asset.res_meta.clone(),
+            }),
+            3 => {
+                if asset.user_data == "reskate-cosmetic-mesh-chunk:v1" {
+                    mesh_chunk_seen = true;
+                }
+                let logical_size = if asset.logical_size == 0 {
+                    u64::try_from(asset.data.len())?
+                } else {
+                    asset.logical_size
+                };
+                Body::Chunk(ChunkInfo {
+                    range_start: asset.range_start,
+                    range_end: asset.range_end,
+                    logical_offset: asset.logical_offset,
+                    logical_size: u32::try_from(logical_size)?,
+                    h32: 0,
+                    first_mip: asset.first_mip,
+                    added_bundles: asset.superbundles.iter().map(|name| bundle_hash(name)).collect(),
+                })
+            }
+            _ => return Err(format!("Unsupported project asset kind {} for {}", asset.kind, asset.name).into()),
+        };
+        output.entries.push(Entry {
+            name: asset.name.clone(),
+            stored,
+            bundles,
+            body,
+        });
+    }
+    if !mesh_chunk_seen {
+        return Err("The source dependency graph did not identify a MeshSet LOD chunk; refusing to build costume additions against an arbitrary chunk.".into());
+    }
+    Ok(output)
+}
+
+fn project_assets_from_costume_fbmod(
+    modified: &Fbmod,
+    original: &[ProjectAsset],
+) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
+    let mut old: HashMap<(u32, String), &ProjectAsset> = HashMap::new();
+    let mut hash_names: BTreeMap<u32, String> = BTreeMap::new();
+    for asset in original {
+        old.insert((asset.kind, asset.name.to_ascii_lowercase()), asset);
+        for name in asset.bundles.iter().chain(asset.superbundles.iter()) {
+            let hash = bundle_hash(name);
+            if let Some(previous) = hash_names.get(&hash) {
+                if !previous.eq_ignore_ascii_case(name) {
+                    return Err(format!("Bundle hash collision: {previous} and {name} both map to {hash:#010x}.").into());
+                }
+            } else {
+                hash_names.insert(hash, name.clone());
+            }
+        }
+    }
+
+    let mut converted = Vec::new();
+    let mut seen = BTreeMap::<(u32, String), Vec<u8>>::new();
+    for entry in &modified.entries {
+        let kind = match entry.body {
+            Body::Ebx => 1,
+            Body::Res(_) => 2,
+            Body::Chunk(_) => 3,
+            Body::Embedded => continue,
+        };
+        let stored = entry.stored.as_ref()
+            .ok_or_else(|| format!("Costume pipeline entry {} has no payload.", entry.name))?;
+        let data = modified.payload(stored.index, None)?;
+        let key = (kind, entry.name.to_ascii_lowercase());
+        if let Some(previous) = seen.get(&key) {
+            if previous != &data {
+                return Err(format!("Costume pipeline produced conflicting kind {kind} entries named {}.", entry.name).into());
+            }
+            continue;
+        }
+        seen.insert(key.clone(), data.clone());
+
+        let prior = old.get(&key).copied();
+        let added = prior.map_or(stored.flags & 8 != 0, |asset| asset.added);
+        let bundles = if let Some(asset) = prior {
+            asset.bundles.clone()
+        } else {
+            entry.bundles.iter().map(|hash| {
+                hash_names.get(hash).cloned().ok_or_else(|| {
+                    format!("New costume entry {} references bundle hash {hash:#010x}, which has no source bundle name.", entry.name)
+                })
+            }).collect::<Result<Vec<_>, _>>()?
+        };
+        let (res_type, res_rid, res_meta, id, range_start, range_end, logical_offset, logical_size, first_mip, superbundles) =
+            match &entry.body {
+                Body::Ebx => {
+                    let document = ebx::read(&data)?;
+                    (0, 0, Vec::new(), document.file_guid, 0, 0, 0, 0, -1,
+                     prior.map_or_else(Vec::new, |asset| asset.superbundles.clone()))
+                }
+                Body::Res(resource) => (
+                    resource.res_type, resource.rid, resource.meta.clone(), [0; 16],
+                    0, 0, 0, 0, -1,
+                    prior.map_or_else(Vec::new, |asset| asset.superbundles.clone()),
+                ),
+                Body::Chunk(chunk) => {
+                    let raw_guid = guid_byte_orders(&entry.name)?.1;
+                    let added_names = chunk.added_bundles.iter().map(|hash| {
+                        hash_names.get(hash).cloned().ok_or_else(|| {
+                            format!("New costume chunk {} adds itself to unknown bundle hash {hash:#010x}; refusing to guess the superbundle name.", entry.name)
+                        })
+                    }).collect::<Result<Vec<_>, _>>()?;
+                    (
+                        0, 0, Vec::new(), raw_guid,
+                        chunk.range_start, chunk.range_end, chunk.logical_offset,
+                        u64::from(chunk.logical_size), chunk.first_mip,
+                        prior.map_or(added_names, |asset| asset.superbundles.clone()),
+                    )
+                }
+                Body::Embedded => unreachable!(),
+            };
+        converted.push(ProjectAsset {
+            kind,
+            added,
+            name: entry.name.clone(),
+            user_data: stored.user.clone(),
+            res_type,
+            res_rid,
+            res_meta,
+            id,
+            bundles,
+            superbundles,
+            links: prior.map_or_else(Vec::new, |asset| asset.links.clone()),
+            range_start,
+            range_end,
+            logical_offset,
+            logical_size,
+            first_mip,
+            data,
+        });
+    }
+
+    // Keep the original graph order stable; Primase's new entries follow it.
+    let positions: HashMap<(u32, String), usize> = original.iter().enumerate()
+        .map(|(index, asset)| ((asset.kind, asset.name.to_ascii_lowercase()), index))
+        .collect();
+    let fallback_position = original.len() + converted.len();
+    converted.sort_by_key(|asset| {
+        positions.get(&(asset.kind, asset.name.to_ascii_lowercase()))
+            .copied()
+            .unwrap_or(fallback_position)
+    });
+    Ok(converted)
+}
+
+fn external_import_slot(document: &Document, field: &str, owner: &str) -> Result<usize, Box<dyn Error>> {
+    match document.instances.first()
+        .and_then(|instance| instance.object.as_ref())
+        .and_then(|object| object.field(field)) {
+        Some(Value::Pointer(Pointer::External(index))) if *index < document.imports.len() => Ok(*index),
+        _ => Err(format!("{owner}.{field} is not a valid external EBX import.").into()),
+    }
+}
+
+struct SourceThumbnail {
+    picture: thumbnail::Picture,
+    cdn_name: String,
+    texture_name: String,
+    texture_rid: u64,
+    chunk_name: String,
+}
+
+fn read_source_thumbnail(
+    source: &Source<'_>,
+    donor: &CostumeDonor<'_>,
+    item: &Document,
+    field: &'static str,
+) -> Result<SourceThumbnail, Box<dyn Error>> {
+    let index = source.ebx_index(donor.toc, donor.bundle)?;
+    let item_slot = external_import_slot(item, field, "costume item")?;
+    let cdn_entry = index.get(&item.imports[item_slot].file_guid)
+        .ok_or_else(|| format!("{field} CDN document is not in the source costume bundle {}.", donor.bundle))?;
+    let cdn = source.read_ebx(cdn_entry)?;
+    if cdn.root_type != "DingoCdnTexture" {
+        return Err(format!("{} is {}, not DingoCdnTexture.", cdn_entry.name, cdn.root_type).into());
+    }
+    let ref_slot = external_import_slot(&cdn, "Ref", &cdn_entry.name)?;
+    let texture_entry = index.get(&cdn.imports[ref_slot].file_guid)
+        .ok_or_else(|| format!("{}'s texture Ref is not in source bundle {}.", cdn_entry.name, donor.bundle))?;
+    let texture_document = source.read_ebx(texture_entry)?;
+    let rid = texture_document.instances.first()
+        .and_then(|instance| instance.object.as_ref())
+        .and_then(|object| object.field("Resource"))
+        .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
+        .ok_or_else(|| format!("{} has no texture Resource id.", texture_entry.name))?;
+    let resource = source.resource(donor.toc, donor.bundle, rid)?;
+    if resource.rtype != TEXTURE {
+        return Err(format!("{} points to resource type {:#010x}, not Texture.", texture_entry.name, resource.rtype).into());
+    }
+    let header = texture::read(&resource.bytes)?;
+    if !matches!(header.format, 66 | 67)
+        || header.slices != 1
+        || header.depth != 1
+        || header.mip_count != 1
+        || header.first_mip != 0
+    {
+        return Err(format!(
+            "{} is not a single-level BC7 thumbnail (format {}, slices {}, depth {}, mips {}, first_mip {}).",
+            texture_entry.name, header.format, header.slices, header.depth, header.mip_count, header.first_mip
+        ).into());
+    }
+    let bundle = source.bundle(donor.toc, donor.bundle)?;
+    let (file, decoded_size) = bundle.chunk(source, &header.chunk)?;
+    let pixels = source.payload(file, decoded_size)?;
+    let expected = usize::try_from(header.mip_sizes[0])?;
+    if pixels.len() != expected {
+        return Err(format!("{} thumbnail chunk has {} bytes, expected {expected}.", texture_entry.name, pixels.len()).into());
+    }
+    let rgba = TextureDecoder::default().decode_rgba8(
+        TexFormat::Bc7, u32::from(header.width), u32::from(header.height), &pixels,
+    )?;
+    Ok(SourceThumbnail {
+        picture: thumbnail::Picture {
+            width: u32::from(header.width),
+            height: u32::from(header.height),
+            rgba,
+        },
+        cdn_name: cdn_entry.name.clone(),
+        texture_name: texture_entry.name.clone(),
+        texture_rid: rid,
+        chunk_name: guid_text(&header.chunk),
+    })
+}
+
+fn source_thumbnail_assets_are_exclusive(
+    graph: &DependencyGraph,
+    item_guid: &[u8; 16],
+    small: &SourceThumbnail,
+    large: &SourceThumbnail,
+) -> bool {
+    let item_node = ebx_node_id(item_guid);
+    let cdn_ids: BTreeSet<String> = [small.cdn_name.as_str(), large.cdn_name.as_str()]
+        .iter()
+        .filter_map(|name| graph.nodes.iter().find(|node| node.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(name))))
+        .map(|node| node.id.clone())
+        .collect();
+    let texture_ids: BTreeSet<String> = [small.texture_name.as_str(), large.texture_name.as_str()]
+        .iter()
+        .filter_map(|name| graph.nodes.iter().find(|node| node.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(name))))
+        .map(|node| node.id.clone())
+        .collect();
+    if cdn_ids.len() != 2 || texture_ids.len() != 2 { return false; }
+
+    for edge in graph.edges.iter().filter(|edge| cdn_ids.contains(&edge.to)) {
+        if edge.from != item_node { return false; }
+    }
+    for edge in graph.edges.iter().filter(|edge| texture_ids.contains(&edge.to)) {
+        if !cdn_ids.contains(&edge.from) { return false; }
+    }
+    let resource_ids: BTreeSet<String> = [small.texture_rid, large.texture_rid]
+        .into_iter().map(|rid| resource_node_id(TEXTURE, rid)).collect();
+    for edge in graph.edges.iter().filter(|edge| resource_ids.contains(&edge.to)) {
+        if !texture_ids.contains(&edge.from) { return false; }
+    }
+    let chunk_ids: BTreeSet<String> = [small.chunk_name.as_str(), large.chunk_name.as_str()]
+        .iter().map(|guid| format!("chunk:{guid}")).collect();
+    for edge in graph.edges.iter().filter(|edge| chunk_ids.contains(&edge.to)) {
+        if !resource_ids.contains(&edge.from) { return false; }
+    }
+    true
+}
+
+fn source_texture_role(name: &str) -> Option<String> {
+    let leaf = name.rsplit('/').next()?.to_ascii_lowercase();
+    let mut parts = leaf.rsplitn(2, '_');
+    if parts.next()? != "ta" { return None; }
+    let role = parts.next()?.rsplit('_').next()?;
+    (!role.is_empty()).then(|| format!("{role}_ta"))
+}
+
+fn read_texture_replacement(
+    source: &Source<'_>,
+    donor: &CostumeDonor<'_>,
+    bundle: &frostbite_formats::listing::Bundle,
+    entry: &EbxEntry,
+) -> Result<Option<Replacement>, Box<dyn Error>> {
+    let Some(role) = source_texture_role(&entry.name) else { return Ok(None) };
+    let document = source.read_ebx(entry)?;
+    if !matches!(document.root_type.as_str(), "TextureAsset" | "TextureArrayAsset") {
+        return Ok(None);
+    }
+    let rid = document.instances.first()
+        .and_then(|instance| instance.object.as_ref())
+        .and_then(|object| object.field("Resource"))
+        .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None });
+    let Some(rid) = rid else { return Ok(None) };
+    let resource = source.resource(donor.toc, donor.bundle, rid)?;
+    if resource.rtype != TEXTURE { return Ok(None); }
+    let header = texture::read(&resource.bytes)?;
+    // retexture's Replacement is deliberately one slice. Preserve multi-slice or streamed arrays
+    // as their original source dependencies rather than flattening or truncating them.
+    if header.slices != 1 || header.depth != 1 || header.first_mip != 0 {
+        return Ok(None);
+    }
+    if texture::block(header.format).is_none() {
+        return Ok(None);
+    }
+    let mip_count = usize::from(header.mip_count);
+    let total = header.mip_sizes[..mip_count].iter()
+        .try_fold(0usize, |sum, size| sum.checked_add(usize::try_from(*size).ok()?))
+        .ok_or("Texture mip-chain size overflow")?;
+    let (file, decoded_size) = bundle.chunk(source, &header.chunk)?;
+    let pixels = source.payload(file, decoded_size)?;
+    if pixels.len() != total {
+        return Err(format!("{} has {} pixel bytes, but its one-slice mip chain requires {total}.", entry.name, pixels.len()).into());
+    }
+    let mut levels = Vec::with_capacity(mip_count);
+    let mut at = 0usize;
+    for size in &header.mip_sizes[..mip_count] {
+        let n = usize::try_from(*size)?;
+        levels.push(pixels[at..at + n].to_vec());
+        at += n;
+    }
+    Ok(Some(Replacement {
+        role,
+        format: header.format,
+        width: header.width,
+        height: header.height,
+        levels,
+    }))
+}
+
+fn build_source_texture_replacements(
+    source: &Source<'_>,
+    donor: &CostumeDonor<'_>,
+    mod_file: &Fbmod,
+    oodle: &Oodle,
+) -> Result<BTreeMap<String, Replacement>, Box<dyn Error>> {
+    let costume_presets = costume::costume_presets(mod_file, Some(oodle))?;
+    let index = source.ebx_index(donor.toc, donor.bundle)?;
+    let bundle = source.bundle(donor.toc, donor.bundle)?;
+    let mut visited = BTreeSet::new();
+    let mut groups: BTreeMap<String, Vec<(String, Replacement)>> = BTreeMap::new();
+    for (_, preset) in costume_presets {
+        for import in &preset.imports {
+            if !visited.insert(import.file_guid) { continue; }
+            let Some(entry) = index.get(&import.file_guid) else { continue };
+            let Some(replacement) = read_texture_replacement(source, donor, &bundle, entry)? else { continue };
+            groups.entry(replacement.role.clone()).or_default()
+                .push((entry.name.clone(), replacement));
+        }
+    }
+    let mut replacements = BTreeMap::new();
+    for (_role, group) in groups {
+        let Some((_, reference)) = group.first() else { continue };
+        if group.iter().any(|(_, replacement)| replacement != reference) {
+            // Primase intentionally shares one new texture per role. If two imports
+            // with the same role contain different content, leave both original assets alone.
+            continue;
+        }
+        for (name, _) in group {
+            replacements.insert(name, reference.clone());
+        }
+    }
+    Ok(replacements)
+}
+
+fn shape_targets_present(mod_file: &Fbmod, oodle: &Oodle) -> Result<bool, Box<dyn Error>> {
+    for entry in &mod_file.entries {
+        if !matches!(entry.body, Body::Chunk(_)) { continue; }
+        let Some(stored) = &entry.stored else { continue };
+        let bytes = mod_file.payload(stored.index, Some(oodle))?;
+        if morphs::targets(&bytes)?.is_some() { return Ok(true); }
+    }
+    Ok(false)
+}
+
+/// Source and ReSkate MeshSets address the default render skeleton by bone index.
+/// Copying a skinned MeshSet is safe only when the stored bone tables and bind poses match.
+fn read_unique_skeleton(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+) -> Result<Document, Box<dyn Error>> {
+    const NAME: &str = "characters/maincharacters/common/animbase/animbase_default_renderskeleton";
+    let locations = index.by_name.get(NAME)
+        .ok_or_else(|| format!("The default render skeleton {NAME} is missing."))?;
+    let mut documents: BTreeMap<[u8; 16], Document> = BTreeMap::new();
+    for location in locations {
+        let bytes = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
+        let document = ebx::read(&bytes)?;
+        if document.root_type == "SkeletonAsset" {
+            documents.entry(document.file_guid).or_insert(document);
+        }
+    }
+    if documents.len() != 1 {
+        return Err(format!("Expected one distinct default render SkeletonAsset, found {}.", documents.len()).into());
+    }
+    Ok(documents.into_values().next().unwrap())
+}
+
+fn verify_render_skeleton_compatibility(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+) -> Result<(), Box<dyn Error>> {
+    let source_doc = read_unique_skeleton(source, source_index)?;
+    let target_doc = read_unique_skeleton(reskate, reskate_index)?;
+    let source_object = source_doc.instances.first().and_then(|instance| instance.object.as_ref())
+        .ok_or("Source render skeleton has no decoded root instance")?;
+    let target_object = target_doc.instances.first().and_then(|instance| instance.object.as_ref())
+        .ok_or("ReSkate render skeleton has no decoded root instance")?;
+    for field in ["BoneNames", "BoneNameHashes", "Hierarchy", "LocalPose", "ModelPose", "InverseModelPose"] {
+        if source_object.field(field) != target_object.field(field) {
+            return Err(format!("Source and ReSkate default render skeletons differ in {field}; the skinned MeshSet cannot be copied without retargeting and rebuilding it.").into());
+        }
+    }
+    Ok(())
+}
+
+fn apply_costume_donor_pipeline(
+    source: &Source<'_>,
+    source_found: &FoundAsset,
+    graph: &DependencyGraph,
+    original_assets: Vec<ProjectAsset>,
+    costume_name: &str,
+    donor_item: &str,
+    oodle: &Oodle,
+) -> Result<(Vec<ProjectAsset>, String), Box<dyn Error>> {
+    let donor = CostumeDonor {
+        toc: &source_found.entry.toc,
+        bundle: &source_found.entry.bundle,
+    };
+    let source_item_thumbnails = [
+        read_source_thumbnail(source, &donor, &source_found.document, "Thumbnail")?,
+        read_source_thumbnail(source, &donor, &source_found.document, "ThumbnailLarge")?,
+    ];
+    let can_rebuild_thumbnails = source_thumbnail_assets_are_exclusive(
+        graph, &source_found.document.file_guid,
+        &source_item_thumbnails[0], &source_item_thumbnails[1],
+    );
+    let mut assets = original_assets;
+    if can_rebuild_thumbnails {
+        let remove: BTreeSet<(u32, String)> = source_item_thumbnails.iter().flat_map(|thumbnail| [
+            (1, thumbnail.cdn_name.to_ascii_lowercase()),
+            (1, thumbnail.texture_name.to_ascii_lowercase()),
+            (2, thumbnail.texture_name.to_ascii_lowercase()),
+            (3, thumbnail.chunk_name.to_ascii_lowercase()),
+        ]).collect();
+        assets.retain(|asset| !remove.contains(&(asset.kind, asset.name.to_ascii_lowercase())));
+    }
+    let mut mod_file = project_assets_to_costume_fbmod(&assets, &source_found.entry.name, GAME_VERSION)?;
+    let repaired = presets::repair(&mut mod_file, Some(oodle))?;
+    let replacements = build_source_texture_replacements(source, &donor, &mod_file, oodle)?;
+    let retextured = costume_textures::retexture(
+        &mut mod_file, source, Some(oodle), &donor, costume_name,
+        &|name| replacements.get(name), HeaderUnknowns::Zero,
+    )?;
+    let thumbnailed = if can_rebuild_thumbnails {
+        let thumbnails = thumbnail::Thumbnails {
+            small: source_item_thumbnails[0].picture.clone(),
+            large: source_item_thumbnails[1].picture.clone(),
+        };
+        Some(thumbnail::set_thumbnail(
+            &mut mod_file, source, Some(oodle), &donor, costume_name, &thumbnails,
+            thumbnail::Choices {
+                header_unknowns: HeaderUnknowns::Zero,
+                content_hash: thumbnail::CdnContentHash::Donor,
+            },
+        )?)
+    } else {
+        None
+    };
+    let neutralised = if shape_targets_present(&mod_file, oodle)? {
+        Some(morphs::neutralise(&mut mod_file, Some(oodle))?)
+    } else {
+        None
+    };
+    mod_file.drop_unused_payloads();
+    let encoded = fbmod::write(&mod_file)?;
+    let checked = fbmod::read(&encoded)?;
+    if checked != mod_file {
+        return Err("Costume FBMOD failed its write/read round-trip equality check.".into());
+    }
+    let final_assets = project_assets_from_costume_fbmod(&checked, &assets)?;
+    let mut report = String::new();
+    let _ = writeln!(report, "Primase ReSkate costume donor pipeline");
+    let _ = writeln!(report, "=====================================");
+    let _ = writeln!(report, "Source item: {}", source_found.entry.name);
+    let _ = writeln!(report, "Source donor bundle: {}/{}", donor.toc, donor.bundle);
+    let _ = writeln!(report, "ReSkate donor item used for comparison: {donor_item}");
+    let _ = writeln!(report, "Costume identity: {costume_name}");
+    let _ = writeln!(report, "Appearance presets repaired: {}", repaired.len());
+    for item in &repaired {
+        let _ = writeln!(report, "  {}: {} fixup slot(s)", item.preset, item.slots.len());
+    }
+    let _ = writeln!(report, "Texture roles rebuilt: {}", retextured.assets.len());
+    for (asset, donors) in &retextured.assets {
+        let _ = writeln!(report, "  {asset} <- {}", donors.join(", "));
+    }
+    let _ = writeln!(report, "Donor textures kept as source dependencies: {}", retextured.kept.len());
+    for name in &retextured.kept {
+        let _ = writeln!(report, "  {name}");
+    }
+    if let Some(report_thumbnails) = &thumbnailed {
+        let _ = writeln!(report, "Thumbnails rebuilt: {}", report_thumbnails.thumbnails.len());
+        for image in &report_thumbnails.thumbnails {
+            let _ = writeln!(report, "  {}: {} <- {}", image.field, image.texture, image.donor);
+        }
+    } else {
+        let _ = writeln!(report, "Thumbnails retained: shared source dependencies were detected.");
+    }
+    if let Some(report_morphs) = &neutralised {
+        let _ = writeln!(report, "Body-shape target chunks neutralised: {}", report_morphs.chunks.len());
+        for (name, sections) in &report_morphs.chunks {
+            let _ = writeln!(report, "  {name}: {sections} section(s)");
+        }
+    } else {
+        let _ = writeln!(report, "Body-shape targets: no target chunks were present.");
+    }
+    let _ = writeln!(report, "Processed FBMOD entries: {}", checked.entries.iter().filter(|entry| !matches!(entry.body, Body::Embedded)).count());
+    let _ = writeln!(report, "FBPROJECT assets: {}", final_assets.len());
+    Ok((final_assets, report))
+}
+
+
 #[derive(Serialize)]
 struct ItemCollectionRegistration {
     source_collection: String,
@@ -4061,6 +4652,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
             &source, &source_index, &reskate, &reskate_index, &source_found[0],
         )?;
 
+    verify_render_skeleton_compatibility(&source, &source_index, &reskate, &reskate_index)?;
     let project_assets = build_project_assets(
         &source,
         &source_index,
@@ -4072,7 +4664,18 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &source_item,
         &donor_item,
     )?;
+    let costume_name = costume_asset_name(&source_found[0].document, &source_item)?;
+    let (project_assets, costume_pipeline_report) = apply_costume_donor_pipeline(
+        &source,
+        &source_found[0],
+        &source_graph,
+        project_assets,
+        &costume_name,
+        &donor_item,
+        &oodle,
+    )?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
+    fs::write(output_dir.join("costume_pipeline_report.txt"), costume_pipeline_report)?;
     registration.output_project = project_path.display().to_string();
 
     fs::write(output_dir.join("item_collection_registration.json"), serde_json::to_vec_pretty(&registration)?)?;
