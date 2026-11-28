@@ -3247,11 +3247,19 @@ fn trace_guid_in_installation(
         }
     }
 
-    let little = u64::from_le_bytes(guid[..8].try_into()?);
-    let little_tail = u64::from_le_bytes(guid[8..].try_into()?);
-    let big = u64::from_be_bytes(guid[..8].try_into()?);
-    let big_tail = u64::from_be_bytes(guid[8..].try_into()?);
-    let _ = writeln!(report, "64-bit interpretations: LE[0..8]={little:#018x}, LE[8..16]={little_tail:#018x}, BE[0..8]={big:#018x}, BE[8..16]={big_tail:#018x}");
+    let hash_candidates = [
+        ("LE[0..4]", u32::from_le_bytes(guid[0..4].try_into()?)),
+        ("LE[4..8]", u32::from_le_bytes(guid[4..8].try_into()?)),
+        ("LE[8..12]", u32::from_le_bytes(guid[8..12].try_into()?)),
+        ("LE[12..16]", u32::from_le_bytes(guid[12..16].try_into()?)),
+        ("BE[0..4]", u32::from_be_bytes(guid[0..4].try_into()?)),
+        ("BE[4..8]", u32::from_be_bytes(guid[4..8].try_into()?)),
+        ("BE[8..12]", u32::from_be_bytes(guid[8..12].try_into()?)),
+        ("BE[12..16]", u32::from_be_bytes(guid[12..16].try_into()?)),
+    ];
+    let _ = writeln!(report, "32-bit interpretations: {}", hash_candidates.iter()
+        .map(|(label, value)| format!("{label}={value:#010x}"))
+        .collect::<Vec<_>>().join(", "));
 
     let bundles: BTreeSet<String> = index.by_name.values().flatten()
         .chain(index.by_resource_id.values().flatten())
@@ -3261,8 +3269,9 @@ fn trace_guid_in_installation(
     let matching_bundles: Vec<_> = bundles.iter()
         .filter_map(|bundle| {
             let hash = bundle_hash(bundle);
-            (hash == little || hash == little_tail || hash == big || hash == big_tail)
-                .then_some((bundle, hash))
+            hash_candidates.iter()
+                .find(|(_, candidate)| *candidate == hash)
+                .map(|(label, _)| (bundle, hash, *label))
         }).collect();
     if matching_bundles.is_empty() {
         let _ = writeln!(report, "No indexed bundle name hashes to any 64-bit half of this GUID.");
@@ -3405,7 +3414,7 @@ fn build_bundle_ref_table_project_asset(
 
     let (_source_location, source_data, source_meta) = find_bundle_ref_table_resource(source, source_index)?;
     let (reskate_location, reskate_data, reskate_meta) = find_bundle_ref_table_resource(reskate, reskate_index)?;
-    let (merged_data, merged_meta, added) = merge_bundle_ref_table(
+    let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
         &reskate_data, &reskate_meta, &source_data, &source_meta, &presets,
     )?;
     let rid = reskate_location.entry.resource_id.ok_or("ReSkate bundle-reference table has no resource ID")?;
