@@ -2648,8 +2648,12 @@ fn graph_asset_to_project(
                 .ok_or_else(|| format!("Chunk {guid} has no source location"))?;
             let locations = source_index.by_chunk_guid.get(&raw_key)
                 .ok_or_else(|| format!("Source chunk {guid} disappeared from index"))?;
-            let location = locations.iter().find(|row| row.entry.index == usize::MAX)
-                .or_else(|| locations.first())
+            // Prefer the real bundle-manifest entry. The synthetic __toc_chunk__
+            // entry only exists to make TOC-only chunks discoverable; when a chunk
+            // also has a normal bundle entry, using the synthetic entry loses its
+            // manifest logical offset, logical size, and first-mip metadata.
+            let location = locations.iter().find(|row| row.entry.index != usize::MAX)
+                .or_else(|| locations.iter().find(|row| row.entry.index == usize::MAX))
                 .ok_or_else(|| format!("Source chunk {guid} has no location"))?;
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
             if let Some(existing_locations) = reskate_index.by_chunk_guid.get(&raw_key) {
