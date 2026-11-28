@@ -5153,12 +5153,9 @@ fn retarget_project_mesh_assets(
         .map_err(|_| "Source MeshSet resource metadata is not 16 bytes")?;
     let mut mesh = meshset::read_resource(&assets[mesh_index].data, meta)?;
     match mesh.mesh_type() {
-        Some(meshset::MeshType::Skinned) => {}
+        Some(meshset::MeshType::Skinned | meshset::MeshType::Composite) => {}
         Some(meshset::MeshType::Rigid) => {
             return Ok((false, "The source MeshSet is rigid; its geometry is carried over unchanged.".to_owned()));
-        }
-        Some(meshset::MeshType::Composite) => {
-            return Err("The source MeshSet is composite. Its rigid bone attachments and section masks require a different retarget path; refusing to copy it against a different render skeleton.".into());
         }
         None => return Err("The source MeshSet has an unknown mesh type; refusing to retarget its skin.".into()),
     }
