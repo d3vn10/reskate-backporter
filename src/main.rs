@@ -2717,6 +2717,7 @@ fn graph_asset_to_project(
     donor_superbundle: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let links = outgoing_links(graph, &node.id);
+    let donor_toc = format!("{donor_superbundle}.toc");
     match node.kind.as_str() {
         "ebx" => {
             let Some(path) = node.path.as_deref() else { return Ok(None) };
@@ -2736,10 +2737,13 @@ fn graph_asset_to_project(
 
             // Keep the existing ReSkate bundle association when this path is
             // already present. Only genuinely new EBXs are placed beside the donor.
-            let existing_locations = reskate_index.by_name
+            let existing_locations: Vec<_> = reskate_index.by_name
                 .get(&path.to_ascii_lowercase())
+                .into_iter()
+                .flatten()
+                .filter(|location| location.entry.toc.eq_ignore_ascii_case(&donor_toc))
                 .cloned()
-                .unwrap_or_default();
+                .collect();
             if !path.eq_ignore_ascii_case(item_path) {
                 for existing in &existing_locations {
                     let existing_data = reskate.payload(
@@ -2809,7 +2813,16 @@ fn graph_asset_to_project(
             let location = locations.iter().find(|row| row.entry.resource_type == Some(resource_type))
                 .ok_or_else(|| format!("Source resource {rid:#x} has no matching type {resource_type:#x}"))?;
             let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
-            let existing_rows = reskate_index.by_resource_id.get(&rid).cloned().unwrap_or_default();
+            let existing_rows: Vec<_> = reskate_index.by_resource_id
+                .get(&rid)
+                .into_iter()
+                .flatten()
+                .filter(|row| {
+                    row.entry.resource_type == Some(resource_type)
+                        && row.entry.toc.eq_ignore_ascii_case(&donor_toc)
+                })
+                .cloned()
+                .collect();
             for existing in existing_rows.iter().filter(|row| row.entry.resource_type == Some(resource_type)) {
                 let existing_resource = reskate.resource(&existing.entry.toc, &existing.entry.bundle, rid)?;
                 if existing_resource.bytes == resource.bytes && existing_resource.meta == resource.meta {
@@ -2866,7 +2879,13 @@ fn graph_asset_to_project(
                 .or_else(|| locations.iter().find(|row| row.entry.index == usize::MAX))
                 .ok_or_else(|| format!("Source chunk {guid} has no location"))?;
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
-            let existing_locations = reskate_index.by_chunk_guid.get(&raw_key).cloned().unwrap_or_default();
+            let existing_locations: Vec<_> = reskate_index.by_chunk_guid
+                .get(&raw_key)
+                .into_iter()
+                .flatten()
+                .filter(|row| row.entry.toc.eq_ignore_ascii_case(&donor_toc))
+                .cloned()
+                .collect();
             for existing in &existing_locations {
                 let existing_data = reskate.payload(
                     existing.entry.file,
