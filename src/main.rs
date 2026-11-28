@@ -5976,7 +5976,7 @@ fn parse_shape_target_spans(chunk: &[u8]) -> Result<Option<Vec<ShapeTargetSpan>>
         .ok_or("Shape-target block offset overflow")?;
     let block = chunk.get(block_offset..block_end)
         .ok_or_else(|| format!("Shape-target block {block_offset}+{block_size} exceeds the {}-byte chunk.", chunk.len()))?;
-    if block.get(..4) != Some(&MAGIC) {
+    if block.get(..4) != Some(&MAGIC[..]) {
         return Err(format!("Shape-target block has an unexpected magic: {:02x?}.", block.get(..4)).into());
     }
     let section_count = usize::from(*block.get(5).ok_or("Shape-target block is truncated before its section count")?);
@@ -5986,7 +5986,7 @@ fn parse_shape_target_spans(chunk: &[u8]) -> Result<Option<Vec<ShapeTargetSpan>>
         .ok_or("Shape-target section table size overflow")?)
         .ok_or("Shape-target declaration offset overflow")?;
     if table_offset != 48 || declaration_offset != expected_declaration
-        || block.get(declaration_offset..declaration_offset + DECLARATION.len()) != Some(&DECLARATION) {
+        || block.get(declaration_offset..declaration_offset + DECLARATION.len()) != Some(&DECLARATION[..]) {
         return Err(format!(
             "Shape-target block has an unsupported section table/declaration layout (table {table_offset}, declaration {declaration_offset}, sections {section_count})."
         ).into());
