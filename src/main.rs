@@ -5479,9 +5479,26 @@ fn retarget_project_mesh_assets(
     }
     for lod in &mesh.lods {
         if let Some(bone_map) = &lod.bone_map {
-            if bone_map.iter().any(|bone| usize::try_from(*bone).map_or(true, |index| index >= target_skeleton.joints.len())) {
+            if bone_map.iter().any(|bone| {
+                *bone != u32::MAX
+                    && usize::try_from(*bone).map_or(true, |index| index >= target_skeleton.joints.len())
+            }) {
                 return Err("A retargeted LOD bone map references a missing ReSkate render bone.".into());
             }
+        }
+    }
+    if let Some(bone_ids) = &mesh.bone_ids {
+        if bone_ids.iter().any(|bone| usize::from(*bone) >= target_skeleton.joints.len()) {
+            return Err("The retargeted MeshSet bone-ID table references a missing ReSkate render bone.".into());
+        }
+    }
+    if let Some(bounds) = &mesh.bone_bounds {
+        let expected = mesh.bone_ids.as_ref().map_or(target_skeleton.joints.len(), Vec::len);
+        if bounds.len() != expected {
+            return Err(format!(
+                "Retargeted MeshSet has {} bone bounds for {expected} bounded bones.",
+                bounds.len(),
+            ).into());
         }
     }
     update_meshset_bounds(&mut mesh)?;
