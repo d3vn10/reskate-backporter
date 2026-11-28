@@ -5148,6 +5148,9 @@ fn refresh_project_asset_links(
                     links.insert(guid_text(&lod.chunk));
                 }
             }
+            2 if asset.user_data == "reskate-cosmetic-registration:v1" => {
+                links.extend(asset.links.iter().cloned());
+            }
             _ => {}
         }
         asset.links = links.into_iter().collect();
