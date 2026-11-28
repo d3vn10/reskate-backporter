@@ -1121,8 +1121,8 @@ fn create_donor_probe(
 // Dependency graph
 // -----------------------------------------------------------------------------
 
-const DEFAULT_GRAPH_MAX_DEPTH: usize = 5;
-const DEFAULT_GRAPH_MAX_NODES: usize = 10_000;
+const DEFAULT_GRAPH_MAX_DEPTH: usize = 64;
+const DEFAULT_GRAPH_MAX_NODES: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize)]
 struct GraphLocation {
@@ -1568,6 +1568,7 @@ impl GraphBuilder<'_, '_> {
                     self.add_chunk(&id, &header.chunk, "TexturePixelChunk", "texture pixels".to_owned(), depth + 1);
                 }
                 Err(error) => {
+                    node.status = "read_error".to_owned();
                     node.properties.insert("parse_error".to_owned(), error.to_string());
                 }
             }
@@ -1609,6 +1610,7 @@ impl GraphBuilder<'_, '_> {
                     }
                 }
                 Err(error) => {
+                    node.status = "read_error".to_owned();
                     node.properties.insert("parse_error".to_owned(), error.to_string());
                 }
             }
