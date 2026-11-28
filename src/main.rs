@@ -5287,6 +5287,10 @@ fn retarget_project_mesh_assets(
         return Err("The source MeshSet is marked as skinned/composite but contains no readable blend-index and blend-weight sections; refusing to carry it onto a different render skeleton.".into());
     }
 
+    let input_issues = world.verify_components();
+    if !input_issues.is_empty() {
+        return Err(format!("MeshSet retarget input world failed Primase component checks: {input_issues:?}").into());
+    }
     let retarget = RetargetSkin {
         unmapped: UnmappedJoints::Ancestor,
         placement: Placement::Automatic,
@@ -5295,6 +5299,10 @@ fn retarget_project_mesh_assets(
     let mut log = PassLog::default();
     retarget.run(&mut world, &mut log)
         .map_err(|error| format!("Primase skin retarget failed: {error}"))?;
+    let output_issues = world.verify_components();
+    if !output_issues.is_empty() {
+        return Err(format!("MeshSet retarget output world failed Primase component checks: {output_issues:?}").into());
+    }
 
     let mut bone_bounds = BTreeMap::<u32, BoneBoundsAccumulator>::new();
     let mut retargeted_vertices = 0usize;
@@ -5439,6 +5447,43 @@ fn retarget_project_mesh_assets(
         mesh.header[0xc6..0xc8].copy_from_slice(&bounded.to_le_bytes());
     }
 
+    // Validate the rewritten palettes and packed streams from their serialized
+    // chunk bytes, not only from the in-memory Primase mesh.
+    for row in &pending {
+        let lod = &mesh.lods[row.lod_index];
+        let section = &lod.sections[row.section_index];
+        if section.bones.iter().any(|bone| usize::from(*bone) >= target_skeleton.joints.len()) {
+            return Err(format!("{} retained a section palette index outside ReSkate's render skeleton.", section.name).into());
+        }
+        let data = chunk_data.get(&row.chunk_index)
+            .ok_or("Retargeted MeshSet geometry chunk is missing during validation")?;
+        let decoded = frostbite_geometry::decode(data, lod, section)?;
+        let joint_raw = decoded.raw.iter()
+            .find(|raw| raw.usage == meshset::usage::BLEND_INDICES)
+            .ok_or_else(|| format!("{} lost its blend-index stream during serialization.", section.name))?;
+        let weight_raw = decoded.raw.iter()
+            .find(|raw| raw.usage == meshset::usage::BLEND_WEIGHTS)
+            .ok_or_else(|| format!("{} lost its blend-weight stream during serialization.", section.name))?;
+        let joints = joint_raw.joints()
+            .ok_or_else(|| format!("{} blend indices failed their Frostbite read-back.", section.name))?;
+        let weights = weight_raw.weights()
+            .ok_or_else(|| format!("{} blend weights failed their Frostbite read-back.", section.name))?;
+        if joints.len() != usize::try_from(section.vertices)? || weights.len() != joints.len() {
+            return Err(format!("{} serialized blend streams have incorrect vertex counts.", section.name).into());
+        }
+        for (vertex, joint_row) in joints.iter().enumerate() {
+            if joint_row.iter().any(|slot| usize::from(*slot) >= section.bones.len()) {
+                return Err(format!("{} vertex {vertex} references a missing serialized section-bone slot.", section.name).into());
+            }
+        }
+    }
+    for lod in &mesh.lods {
+        if let Some(bone_map) = &lod.bone_map {
+            if bone_map.iter().any(|bone| usize::try_from(*bone).map_or(true, |index| index >= target_skeleton.joints.len())) {
+                return Err("A retargeted LOD bone map references a missing ReSkate render bone.".into());
+            }
+        }
+    }
     update_meshset_bounds(&mut mesh)?;
     for (chunk_index, data) in chunk_data {
         assets[chunk_index].data = data;
