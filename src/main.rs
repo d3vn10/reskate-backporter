@@ -5552,6 +5552,13 @@ fn apply_costume_donor_pipeline(
     }) && donor_thumbnail_inputs_available(reskate, &reskate_donor, &donor_found.document)?;
 
     let mut assets = original_assets;
+    let (mesh_retargeted, mesh_retarget_report) = retarget_project_mesh_assets(
+        &mut assets,
+        source,
+        source_index,
+        reskate,
+        reskate_index,
+    )?;
     if can_rebuild_thumbnails {
         let pictures = source_item_thumbnails.as_ref().expect("thumbnail availability was checked");
         let remove: BTreeSet<(u32, String)> = pictures.iter().flat_map(|picture| [
@@ -5626,8 +5633,15 @@ fn apply_costume_donor_pipeline(
         None
     };
 
-    // The source MeshSet and its own target chunks are copied together. The
-    // source-authored body-shape data must not be neutralised as donor data.
+    // Retargeting changes the mesh's rest-space positions and tangent frames.
+    // Its six transferred body-shape targets therefore need to be reset to the
+    // newly fitted mesh, using Primase's own costume morph helper.
+    let shape_chunks_before = source_shape_target_chunks(&mod_file, oodle)?;
+    let neutralised_shapes = if mesh_retargeted && !shape_chunks_before.is_empty() {
+        Some(morphs::neutralise(&mut mod_file, Some(oodle))?)
+    } else {
+        None
+    };
     let source_shape_chunks = source_shape_target_chunks(&mod_file, oodle)?;
     mod_file.drop_unused_payloads();
     let encoded = fbmod::write(&mod_file)?;
@@ -5671,11 +5685,21 @@ fn apply_costume_donor_pipeline(
     } else {
         let _ = writeln!(report, "Source thumbnail dependencies retained: donor CDN/texture templates were unavailable in the selected donor bundle or source sharing could not be excluded.");
     }
-    let _ = writeln!(report, "Source body-shape target chunks preserved: {}", source_shape_chunks.len());
-    for (name, sections) in &source_shape_chunks {
-        let _ = writeln!(report, "  {name}: {sections} section(s)");
+    let _ = writeln!(report, "Mesh retarget:");
+    let _ = writeln!(report, "{mesh_retarget_report}");
+    if let Some(neutralised) = &neutralised_shapes {
+        let _ = writeln!(report, "Body-shape target chunks neutralised after mesh retarget: {}", neutralised.chunks.len());
+        for (name, sections) in &neutralised.chunks {
+            let _ = writeln!(report, "  {name}: {sections} section(s)");
+        }
+    } else if mesh_retargeted {
+        let _ = writeln!(report, "No source body-shape target chunks required neutralisation.");
+    } else {
+        let _ = writeln!(report, "Source body-shape target chunks preserved: {}", source_shape_chunks.len());
+        for (name, sections) in &source_shape_chunks {
+            let _ = writeln!(report, "  {name}: {sections} section(s)");
+        }
     }
-    let _ = writeln!(report, "No donor morph neutralisation was applied because source mesh and source target chunks were copied together.");
     let _ = writeln!(report, "Processed FBMOD entries: {}", checked.entries.iter().filter(|entry| !matches!(entry.body, Body::Embedded)).count());
     let _ = writeln!(report, "FBPROJECT assets: {}", final_assets.len());
     Ok((final_assets, report))
@@ -6238,9 +6262,6 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         .trim_end_matches(".toc")
         .to_owned();
 
-    verify_render_skeleton_compatibility(
-        &source, &source_index, &reskate, &reskate_index, &source_graph,
-    )?;
     let project_assets = build_project_assets(
         &source,
         &source_index,
