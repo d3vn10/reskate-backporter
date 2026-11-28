@@ -5160,7 +5160,7 @@ fn retarget_project_mesh_assets(
     let mut mesh = meshset::read_resource(&assets[mesh_index].data, meta)?;
     let mesh_type = mesh.mesh_type()
         .ok_or("The source MeshSet has an unknown mesh type; refusing to retarget its skin.")?;
-    match mesh_type {
+    match &mesh_type {
         meshset::MeshType::Skinned | meshset::MeshType::Composite => {}
         meshset::MeshType::Rigid => {
             return Ok((false, "The source MeshSet is rigid; its geometry is carried over unchanged.".to_owned()));
@@ -5196,7 +5196,7 @@ fn retarget_project_mesh_assets(
 
         for section_index in 0..lod.sections.len() {
             let section = &lod.sections[section_index];
-            if section.primitive_type() != Some(meshset::PrimitiveType::TriangleList) {
+            if !matches!(section.primitive_type(), Some(meshset::PrimitiveType::TriangleList)) {
                 return Err(format!("{} is not a triangle-list section; refusing to retarget its geometry.", section.name).into());
             }
             let decoded = frostbite_geometry::decode(data, &lod, section)?;
