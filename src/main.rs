@@ -3270,8 +3270,8 @@ fn trace_guid_in_installation(
         .filter_map(|bundle| {
             let hash = bundle_hash(bundle);
             hash_candidates.iter()
-                .find(|(_, candidate)| *candidate == hash)
-                .map(|(label, _)| (bundle, hash, *label))
+                .find(|(_, candidate, _)| *candidate == hash)
+                .map(|(_, _, label)| (bundle, hash, *label))
         }).collect();
     if matching_bundles.is_empty() {
         let _ = writeln!(report, "No indexed bundle name hashes to any 64-bit half of this GUID.");
