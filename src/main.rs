@@ -4616,6 +4616,73 @@ fn make_texture_project_assets(
     Ok(assets)
 }
 
+/// Map a texture asset's filename channel suffix to the canonical ReSkate texture role.
+/// This deliberately ignores unknown suffixes rather than guessing from arbitrary filenames.
+fn source_texture_role(path: &str) -> Option<String> {
+    let filename = path.rsplit(['/', '\\\\']).next()?;
+    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+    let (_, suffix) = stem.rsplit_once('_')?;
+    let role = match suffix.to_ascii_lowercase().as_str() {
+        // Colour/albedo channels.
+        "co" | "color" | "colour" | "albedo" | "diff" | "diffuse" | "d" | "basecolor" => "co",
+        // Normal channels.
+        "n" | "nm" | "nrm" | "norm" | "normal" => "n",
+        // Material/mask channels.
+        "m" | "msk" | "mask" | "material" => "m",
+        // Scalar surface channels.
+        "r" | "rough" | "roughness" => "r",
+        "s" | "sp" | "spec" | "specular" => "s",
+        "ao" | "occlusion" | "ambientocclusion" => "ao",
+        "mt" | "metal" | "metallic" => "metal",
+        "e" | "em" | "emit" | "emissive" | "emission" => "em",
+        "a" | "alpha" | "opacity" => "a",
+        "orm" | "rma" | "mra" => "orm",
+        _ => return None,
+    };
+    Some(role.to_owned())
+}
+
+/// Resolve a graph EBX node back to the indexed source document.
+/// Graph GUIDs are formatted for display, so convert them back to the EBX field byte order.
+fn read_graph_ebx(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    node: &GraphNode,
+) -> Result<(Listed, Document), Box<dyn Error>> {
+    if node.kind != "ebx" || node.status != "present" {
+        return Err(format!("Graph node {} is not a present EBX asset.", node.id).into());
+    }
+    let guid_text = node.file_guid.as_deref()
+        .ok_or_else(|| format!("Graph EBX node {} has no file GUID.", node.id))?;
+    let (_, file_guid) = guid_byte_orders(guid_text)?;
+    let mut cache = HashMap::new();
+    let Some((location, document)) =
+        cached_document_by_guid(source, source_index, &file_guid, &mut cache)?
+    else {
+        return Err(format!(
+            "Could not resolve graph EBX {} ({guid_text}) in the source index.",
+            node.path.as_deref().unwrap_or(&node.id),
+        ).into());
+    };
+    if let Some(path) = node.path.as_deref() {
+        if !location.entry.name.eq_ignore_ascii_case(path) {
+            return Err(format!(
+                "Graph EBX {} resolved to {}, which does not match its recorded path.",
+                path, location.entry.name,
+            ).into());
+        }
+    }
+    if let Some(root_type) = node.root_type.as_deref() {
+        if document.root_type != root_type {
+            return Err(format!(
+                "Graph EBX {} resolved to root type {}, expected {}.",
+                location.entry.name, document.root_type, root_type,
+            ).into());
+        }
+    }
+    Ok((location.entry, document))
+}
+
 fn read_source_texture_replacement(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
@@ -4630,7 +4697,7 @@ fn read_source_texture_replacement(
     let Some(rid) = document.instances.first()
         .and_then(|instance| instance.object.as_ref())
         .and_then(|object| object.field("Resource"))
-        .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
+        .and_then(|value| match value { Value::Resource(rid) => Some(rid.to_owned()), _ => None })
     else {
         return Ok(None);
     };
