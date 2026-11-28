@@ -5265,7 +5265,7 @@ fn retarget_project_mesh_assets(
     }
 
     if pending.is_empty() {
-        return Ok((false, "The source MeshSet has no skinned sections; its geometry is carried over unchanged.".to_owned()));
+        return Err("The source MeshSet is marked as skinned/composite but contains no readable blend-index and blend-weight sections; refusing to carry it onto a different render skeleton.".into());
     }
 
     let retarget = RetargetSkin {
