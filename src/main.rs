@@ -642,6 +642,102 @@ fn collect_resource_ids(document: &Document) -> BTreeSet<u64> {
     ids
 }
 
+fn remap_resource_ids_in_value(
+    value: &mut Value,
+    remaps: &BTreeMap<u64, u64>,
+) -> usize {
+    match value {
+        Value::Resource(resource_id) => {
+            let Some(replacement) = remaps.get(resource_id).copied() else {
+                return 0;
+            };
+            if *resource_id == replacement {
+                return 0;
+            }
+            *resource_id = replacement;
+            1
+        }
+        Value::Object(object) => object.fields.iter_mut()
+            .map(|field| remap_resource_ids_in_value(&mut field.value, remaps))
+            .sum(),
+        Value::Array(items, _) => items.iter_mut()
+            .map(|item| remap_resource_ids_in_value(item, remaps))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// Rewrites both decoded Resource values and the raw EFIX slots that back them.
+/// Keeping both representations in sync is necessary because EBX round-tripping
+/// preserves data that is not represented by a decoded object field.
+fn remap_document_resource_ids(
+    document: &mut Document,
+    remaps: &BTreeMap<u64, u64>,
+) -> Result<(usize, usize), Box<dyn Error>> {
+    let mut decoded_references = 0usize;
+    for instance in &mut document.instances {
+        if let Some(object) = &mut instance.object {
+            for field in &mut object.fields {
+                decoded_references += remap_resource_ids_in_value(&mut field.value, remaps);
+            }
+        }
+    }
+
+    let mut efix_references = 0usize;
+    let mut seen_offsets = BTreeSet::new();
+    for offset in &document.resource_ref_offsets {
+        if !seen_offsets.insert(*offset) {
+            continue;
+        }
+        let start = usize::try_from(*offset)?;
+        let end = start.checked_add(8).ok_or("EBX EFIX resource-reference offset overflow")?;
+        let bytes = document.payload.get(start..end).ok_or_else(|| {
+            format!("EBX EFIX resource-reference slot at {start:#x} extends past the payload.")
+        })?;
+        let raw: [u8; 8] = bytes.try_into()?;
+        let source_id = u64::from_le_bytes(raw);
+        let Some(target_id) = remaps.get(&source_id).copied() else {
+            continue;
+        };
+        if source_id == target_id {
+            continue;
+        }
+        document.payload[start..end].copy_from_slice(&target_id.to_le_bytes());
+        efix_references += 1;
+    }
+
+    Ok((decoded_references, efix_references))
+}
+
+fn remap_project_ebx_resource_ids(
+    asset: &mut ProjectAsset,
+    remaps: &BTreeMap<u64, u64>,
+) -> Result<(usize, usize), Box<dyn Error>> {
+    if asset.kind != 1 || remaps.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut document = ebx::read(&asset.data)?;
+    let counts = remap_document_resource_ids(&mut document, remaps)?;
+    if counts == (0, 0) {
+        return Ok(counts);
+    }
+
+    let encoded = ebx::write(&document)?;
+    let checked = ebx::read(&encoded)?;
+    let remaining = collect_resource_ids(&checked);
+    for (source_id, target_id) in remaps {
+        if source_id != target_id && remaining.contains(source_id) {
+            return Err(format!(
+                "EBX {} still references source resource ID {source_id:#018x} after remapping it to ReSkate ID {target_id:#018x}.",
+                asset.name,
+            ).into());
+        }
+    }
+
+    asset.data = encoded;
+    Ok(counts)
+}
+
 fn imported_instance_type_name<'a>(document: &'a Document, class_guid: &[u8; 16]) -> &'a str {
     document
         .instances
@@ -2392,46 +2488,32 @@ fn compare_source_graph(
             }
             "resource" => {
                 let source_type = node.resource_type.as_deref().unwrap_or("");
-                let source_id = node.resource_id.as_deref().unwrap_or("").trim_start_matches("0x");
-                if let Ok(resource_id) = u64::from_str_radix(source_id, 16) {
-                    if let Some(locations) = reskate_index.by_resource_id.get(&resource_id) {
-                        let typed: Vec<LocatedAsset> = locations.iter()
-                            .filter(|location| location.entry.resource_type
-                                .is_some_and(|kind| format!("{kind:#010x}") == source_type))
-                            .cloned()
-                            .collect();
-                        if !typed.is_empty() {
-                            comparison.reskate_matches = format_graph_locations(&typed);
-                            comparison.status = "same_resource_id_and_type_needs_payload_comparison".to_owned();
-                            comparison.notes.push("Resource ID and type match across installations; decoded resource contents still need comparison.".to_owned());
-                        }
-                    }
-                }
+                let candidate_ids: BTreeSet<u64> = reskate_index.by_resource_id.iter()
+                    .filter(|(_, rows)| rows.iter().any(|location| {
+                        location.entry.name.eq_ignore_ascii_case(&node.label)
+                            && location.entry.resource_type
+                                .is_some_and(|kind| format!("{kind:#010x}") == source_type)
+                    }))
+                    .map(|(resource_id, _)| *resource_id)
+                    .collect();
 
-                if comparison.reskate_matches.is_empty() {
-                    let candidate_ids: BTreeSet<u64> = reskate_index.by_resource_id.values()
-                        .flatten()
-                        .filter(|location| {
-                            location.entry.name.eq_ignore_ascii_case(&node.label)
-                                && location.entry.resource_type
-                                    .is_some_and(|kind| format!("{kind:#010x}") == source_type)
-                        })
-                        .filter_map(|location| location.entry.resource_id)
-                        .collect();
-                    if candidate_ids.len() == 1 {
-                        let candidate_id = *candidate_ids.iter().next().unwrap();
-                        let candidates = reskate_index.by_resource_id.get(&candidate_id).cloned().unwrap_or_default();
-                        comparison.reskate_matches = format_graph_locations(&candidates);
-                        comparison.status = "unique_resource_name_and_type_candidate_unverified".to_owned();
-                        comparison.notes.push("The resource ID differs, but exactly one ReSkate resource ID has this name and type. This remains an unverified candidate.".to_owned());
-                    } else {
-                        comparison.status = "no_unique_reskate_resource_match_found".to_owned();
-                        comparison.notes.push(if candidate_ids.is_empty() {
-                            "No matching resource ID/type or resource name/type was found in ReSkate.".to_owned()
-                        } else {
-                            format!("Resource name/type matched {} distinct ReSkate resource IDs; refusing to choose one.", candidate_ids.len())
-                        });
-                    }
+                if candidate_ids.len() == 1 {
+                    let candidate_id = *candidate_ids.iter().next().unwrap();
+                    let candidates = reskate_index.by_resource_id.get(&candidate_id).cloned().unwrap_or_default();
+                    comparison.reskate_matches = format_graph_locations(&candidates);
+                    comparison.status = "same_resource_name_and_type_reused".to_owned();
+                    comparison.notes.push(format!(
+                        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID {candidate_id:#018x}; the source resource and chunks are omitted."
+                    ));
+                } else if candidate_ids.is_empty() {
+                    comparison.status = "no_reskate_resource_name_and_type_match".to_owned();
+                    comparison.notes.push("No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over.".to_owned());
+                } else {
+                    comparison.status = "ambiguous_reskate_resource_name_and_type".to_owned();
+                    comparison.notes.push(format!(
+                        "{} distinct ReSkate resource IDs share this asset name and type; automatic reuse will refuse to choose.",
+                        candidate_ids.len()
+                    ));
                 }
 
                 if let Some(signature) = meshset_signature(node) {
@@ -2722,6 +2804,7 @@ fn graph_asset_to_project(
     donor_item: &str,
     donor_bundle: &str,
     donor_superbundle: &str,
+    resource_remaps: &BTreeMap<u64, u64>,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let links = outgoing_links(graph, &node.id);
     match node.kind.as_str() {
@@ -2819,25 +2902,13 @@ fn graph_asset_to_project(
                 .ok_or_else(|| format!("Source resource ID {rid:#x} disappeared from index"))?;
             let location = locations.iter().find(|row| row.entry.resource_type == Some(resource_type))
                 .ok_or_else(|| format!("Source resource {rid:#x} has no matching type {resource_type:#x}"))?;
-            let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
-            // Resource IDs are global across the installation. Reuse an exact
-            // ReSkate match even when it lives in a different superbundle.
-            let existing_rows: Vec<_> = reskate_index.by_resource_id
-                .get(&rid)
-                .into_iter()
-                .flatten()
-                .filter(|row| row.entry.resource_type == Some(resource_type))
-                .cloned()
-                .collect();
-            for existing in existing_rows.iter().filter(|row| row.entry.resource_type == Some(resource_type)) {
-                let existing_resource = reskate.resource(&existing.entry.toc, &existing.entry.bundle, rid)?;
-                if existing_resource.bytes == resource.bytes && existing_resource.meta == resource.meta {
-                    return Ok(None);
-                }
+            if resource_remaps.contains_key(&rid) {
+                // The source EBX references were redirected to the uniquely
+                // resolved ReSkate resource by asset name and type.
+                return Ok(None);
             }
-            let existing_locations: Vec<_> = existing_rows.iter()
-                .filter(|row| row.entry.resource_type == Some(resource_type))
-                .collect();
+            let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
+            let existing_locations: Vec<_> = Vec::new();
             let user_data = if resource_type == TEXTURE {
                 "reskate-cosmetic-texture:v1".to_owned()
             } else {
@@ -2872,6 +2943,20 @@ fn graph_asset_to_project(
             }))
         }
         "chunk" => {
+            let resource_parents: Vec<&GraphNode> = graph.edges.iter()
+                .filter(|edge| edge.to == node.id)
+                .filter_map(|edge| graph.nodes.iter().find(|parent| parent.id == edge.from))
+                .filter(|parent| parent.kind == "resource")
+                .collect();
+            if !resource_parents.is_empty() && resource_parents.iter().all(|parent| {
+                parent.resource_id.as_deref()
+                    .and_then(|value| u64::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                    .is_some_and(|resource_id| resource_remaps.contains_key(&resource_id))
+            }) {
+                // Every source resource that owns this chunk was replaced by a
+                // ReSkate resource. Its original chunk is no longer a dependency.
+                return Ok(None);
+            }
             let guid = node.chunk_guid.as_deref().ok_or("Chunk graph node has no GUID")?;
             let raw_key = node.locations.first().map(|location| location.asset_path.to_ascii_lowercase())
                 .ok_or_else(|| format!("Chunk {guid} has no source location"))?;
@@ -3774,6 +3859,92 @@ fn build_bundle_ref_table_project_asset(
     }))
 }
 
+fn resolve_reskate_resource_remaps(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
+) -> Result<BTreeMap<u64, u64>, Box<dyn Error>> {
+    let mut remaps = BTreeMap::new();
+
+    for node in graph.nodes.iter().filter(|node| node.kind == "resource" && node.status == "present") {
+        let source_id = node.resource_id.as_deref()
+            .ok_or_else(|| format!("Resource node {} has no resource ID.", node.id))?
+            .trim_start_matches("0x");
+        let source_id = u64::from_str_radix(source_id, 16)?;
+        let source_type = node.resource_type.as_deref()
+            .ok_or_else(|| format!("Resource node {} has no resource type.", node.id))?
+            .trim_start_matches("0x");
+        let source_type = u32::from_str_radix(source_type, 16)?;
+        let source_rows = source_index.by_resource_id.get(&source_id)
+            .ok_or_else(|| format!("Source resource {source_id:#018x} disappeared from its index."))?;
+        let source_location = source_rows.iter()
+            .find(|row| row.entry.resource_type == Some(source_type))
+            .ok_or_else(|| format!("Source resource {source_id:#018x} has no manifest row for type {source_type:#010x}."))?;
+        let source_resource = source.resource(
+            &source_location.entry.toc,
+            &source_location.entry.bundle,
+            source_id,
+        )?;
+        if source_resource.rtype != source_type {
+            return Err(format!(
+                "Source resource {source_id:#018x} reports type {:#010x}, expected {source_type:#010x}.",
+                source_resource.rtype,
+            ).into());
+        }
+
+        // Resolve by the installed asset's identity, not by the source build's
+        // resource ID. IDs are build-specific; the resource name and type are
+        // the stable lookup key for deciding whether ReSkate already owns it.
+        let mut candidate_ids = BTreeSet::new();
+        for (candidate_id, rows) in &reskate_index.by_resource_id {
+            let Some(candidate_location) = rows.iter().find(|row| {
+                row.entry.resource_type == Some(source_type)
+                    && row.entry.name.eq_ignore_ascii_case(&source_resource.name)
+            }) else {
+                continue;
+            };
+            let candidate = reskate.resource(
+                &candidate_location.entry.toc,
+                &candidate_location.entry.bundle,
+                *candidate_id,
+            )?;
+            if candidate.rtype == source_type
+                && candidate.name.eq_ignore_ascii_case(&source_resource.name) {
+                candidate_ids.insert(*candidate_id);
+            }
+        }
+
+        match candidate_ids.len() {
+            0 => {}
+            1 => {
+                let target_id = *candidate_ids.iter().next().unwrap();
+                if let Some(previous) = remaps.insert(source_id, target_id) {
+                    if previous != target_id {
+                        return Err(format!(
+                            "Source resource ID {source_id:#018x} resolved to conflicting ReSkate IDs {previous:#018x} and {target_id:#018x}.",
+                        ).into());
+                    }
+                }
+                println!(
+                    "Resource reuse: {} ({source_id:#018x} -> ReSkate {target_id:#018x})",
+                    source_resource.name,
+                );
+            }
+            count => {
+                return Err(format!(
+                    "Resource {} ({:#010x}) matches {count} distinct ReSkate resource IDs by name and type; refusing to choose.",
+                    source_resource.name,
+                    source_type,
+                ).into());
+            }
+        }
+    }
+
+    Ok(remaps)
+}
+
 fn build_project_assets(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
@@ -3801,13 +3972,23 @@ fn build_project_assets(
         return Err("Cannot create a complete project because the dependency graph reached a traversal limit.".into());
     }
 
+    let resource_remaps = resolve_reskate_resource_remaps(
+        source, source_index, reskate, reskate_index, graph,
+    )?;
     let mut assets = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut remapped_decoded_references = 0usize;
+    let mut remapped_efix_references = 0usize;
     for node in &graph.nodes {
-        if let Some(asset) = graph_asset_to_project(
+        if let Some(mut asset) = graph_asset_to_project(
             source, source_index, reskate, reskate_index, graph, node,
-            item_path, donor_item, donor_bundle, donor_superbundle,
+            item_path, donor_item, donor_bundle, donor_superbundle, resource_remaps,
         )? {
+            if asset.kind == 1 {
+                let (decoded, efix) = remap_project_ebx_resource_ids(&mut asset, &resource_remaps)?;
+                remapped_decoded_references += decoded;
+                remapped_efix_references += efix;
+            }
             let key = (asset.kind, asset.name.to_ascii_lowercase());
             if seen.insert(key.clone()) {
                 assets.push(asset);
@@ -3826,6 +4007,15 @@ fn build_project_assets(
                 }
             }
         }
+    }
+
+    if !resource_remaps.is_empty() {
+        println!(
+            "Reused {} matching ReSkate resource(s) by name and type; rewrote {} decoded EBX reference(s) and {} raw EFIX slot(s).",
+            resource_remaps.len(),
+            remapped_decoded_references,
+            remapped_efix_references,
+        );
     }
 
     if let Some(bundle_table) = build_bundle_ref_table_project_asset(
