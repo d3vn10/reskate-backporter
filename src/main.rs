@@ -5165,6 +5165,7 @@ fn retarget_project_mesh_assets(
         meshset::MeshType::Rigid => {
             return Ok((false, "The source MeshSet is rigid; its geometry is carried over unchanged.".to_owned()));
         }
+        _ => return Err(format!("Unsupported source MeshSet type {mesh_type:?} for skin retargeting.").into()),
     }
     let mut chunk_data = BTreeMap::<usize, Vec<u8>>::new();
     let mut pending = Vec::<PendingMeshSection>::new();
