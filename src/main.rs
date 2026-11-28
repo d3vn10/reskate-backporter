@@ -4069,7 +4069,7 @@ fn build_project_assets(
 }
 
 
-/// The EBX name of the costume is the identity used by Primase's costume texture and thumbnail writers.
+/// The cosmetic's asset name used to derive names for generated texture and thumbnail assets.
 fn cosmetic_asset_name(document: &Document, fallback_path: &str) -> Result<String, Box<dyn Error>> {
     let from_document = document.instances.first()
         .and_then(|instance| instance.object.as_ref())
@@ -4088,7 +4088,7 @@ fn cosmetic_asset_name(document: &Document, fallback_path: &str) -> Result<Strin
     let leaf = normalized.rsplit('/').next().unwrap_or(&normalized);
     let name = leaf.strip_prefix("own_").unwrap_or(leaf).to_owned();
     if name.is_empty() || name.contains('\0') {
-        return Err(format!("Could not derive a valid costume asset name from {fallback_path}.").into());
+        return Err(format!("Could not derive a valid cosmetic asset name from {fallback_path}.").into());
     }
     Ok(name)
 }
@@ -5057,29 +5057,6 @@ fn remove_redirected_source_texture_dependencies(
         _ => true,
     });
 }
-
-fn rewire_item_thumbnails_to_donor(
-    assets: &mut [ProjectAsset],
-    item_path: &str,
-    donor_item: &Document,
-) -> Result<(), Box<dyn Error>> {
-    let item_asset = assets.iter_mut()
-        .find(|asset| asset.kind == 1 && asset.name.eq_ignore_ascii_case(item_path))
-        .ok_or_else(|| format!("The project does not contain its source item EBX {item_path}."))?;
-    let mut item = ebx::read(&item_asset.data)?;
-    if item.root_type != thumbnail::ITEM || donor_item.root_type != thumbnail::ITEM {
-        return Err("Source and ReSkate donor items must both be DelMarBaseItemAsset documents.".into());
-    }
-    for field in ["Thumbnail", "ThumbnailLarge"] {
-        let source_slot = external_import_slot(&item, field, "source item")?;
-        let donor_slot = external_import_slot(donor_item, field, "ReSkate donor item")?;
-        item.imports[source_slot] = donor_item.imports[donor_slot];
-    }
-    item_asset.data = ebx::write(&item)?;
-    Ok(())
-}
-
-
 
 /// Source and ReSkate MeshSets address the default render skeleton by bone index.
 /// Copying a skinned MeshSet is safe only when the stored bone tables and bind poses match.
