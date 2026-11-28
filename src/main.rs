@@ -725,8 +725,11 @@ fn remap_project_ebx_resource_ids(
     let encoded = ebx::write(&document)?;
     let checked = ebx::read(&encoded)?;
     let remaining = collect_resource_ids(&checked);
+    let reused_ids: BTreeSet<u64> = remaps.values().copied().collect();
     for (source_id, target_id) in remaps {
-        if source_id != target_id && remaining.contains(source_id) {
+        if source_id != target_id
+            && !reused_ids.contains(source_id)
+            && remaining.contains(source_id) {
             return Err(format!(
                 "EBX {} still references source resource ID {source_id:#018x} after remapping it to ReSkate ID {target_id:#018x}.",
                 asset.name,
