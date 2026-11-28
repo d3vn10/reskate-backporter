@@ -963,8 +963,10 @@ name = "reskate-backporter"
 version = "0.1.0"
 dependencies = [
  "frostbite-formats",
+ "primase-core",
  "primase-foundations",
  "primase-reskate",
+ "primase-texcodec",
  "serde",
  "serde_json",
 ]
