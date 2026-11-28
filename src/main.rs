@@ -2724,7 +2724,6 @@ fn graph_asset_to_project(
     donor_superbundle: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let links = outgoing_links(graph, &node.id);
-    let donor_toc = format!("{donor_superbundle}.toc");
     match node.kind.as_str() {
         "ebx" => {
             let Some(path) = node.path.as_deref() else { return Ok(None) };
@@ -5118,6 +5117,17 @@ fn retarget_project_mesh_assets(
     reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
 ) -> Result<(bool, String), Box<dyn Error>> {
+    let mesh_indices: Vec<usize> = assets.iter().enumerate()
+        .filter(|(_, asset)| asset.kind == 2 && asset.res_type == MESHSET)
+        .map(|(index, _)| index)
+        .collect();
+    if mesh_indices.is_empty() {
+        return Ok((false, "The source MeshSet is already available in ReSkate and was reused; no source mesh or geometry chunk needs to be imported or retargeted.".to_owned()));
+    }
+    if mesh_indices.len() != 1 {
+        return Err(format!("Expected at most one source cosmetic MeshSet to retarget, found {}.", mesh_indices.len()).into());
+    }
+
     let source_document = read_unique_skeleton(source, source_index)?;
     let target_document = read_unique_skeleton(reskate, reskate_index)?;
     let mut world = World::new();
@@ -5150,13 +5160,6 @@ fn retarget_project_mesh_assets(
         pairs: pair_rows,
     });
 
-    let mesh_indices: Vec<usize> = assets.iter().enumerate()
-        .filter(|(_, asset)| asset.kind == 2 && asset.res_type == MESHSET)
-        .map(|(index, _)| index)
-        .collect();
-    if mesh_indices.len() != 1 {
-        return Err(format!("Expected exactly one source cosmetic MeshSet to retarget, found {}.", mesh_indices.len()).into());
-    }
     let mesh_index = mesh_indices[0];
     let meta: &[u8; 16] = assets[mesh_index].res_meta.as_slice().try_into()
         .map_err(|_| "Source MeshSet resource metadata is not 16 bytes")?;
