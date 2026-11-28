@@ -4980,6 +4980,46 @@ fn update_section_bounds(
     Ok(())
 }
 
+
+fn update_section_measures(
+    section: &mut meshset::Section,
+    primitive: &Primitive,
+) -> Result<(), Box<dyn Error>> {
+    let (Some(Stream::F32x2(uv)), Some(Stream::F32x3(normals)), Some(Stream::F32x4(tangents))) = (
+        primitive.streams.get(&Semantic::TexCoord(0)),
+        primitive.streams.get(&Semantic::Normal),
+        primitive.streams.get(&Semantic::Tangent(0)),
+    ) else {
+        return Ok(());
+    };
+    let positions = match primitive.streams.get(&Semantic::Position) {
+        Some(Stream::F32x3(values)) => values.clone(),
+        _ => return Err(format!("{} has no positions for its updated MeshSet measures.", section.name).into()),
+    };
+    let indices = primitive.indices.as_ref()
+        .ok_or_else(|| format!("{} has no indices for its updated MeshSet measures.", section.name))?;
+    if indices.len() % 3 != 0 {
+        return Err(format!("{} has a non-triangle index count after retarget.", section.name).into());
+    }
+    let triangles = indices.chunks_exact(3)
+        .map(|triangle| [triangle[0], triangle[1], triangle[2]])
+        .collect();
+    let part = frostbite_formats::rigid::Part {
+        material: section.name.clone(),
+        key: section.key,
+        slot: section.record.get(0x1c).copied().unwrap_or(0),
+        positions,
+        normals: normals.clone(),
+        tangents: tangents.clone(),
+        uv: uv.clone(),
+        triangles,
+    };
+    let measures = frostbite_formats::rigid::measure(&part)?;
+    put_mesh_f32(&mut section.record, 0x14c, measures.area, "MeshSet section surface area")?;
+    put_mesh_f32(&mut section.record, 0x58, measures.uv_density, "MeshSet section UV density")?;
+    Ok(())
+}
+
 fn update_meshset_bounds(mesh: &mut meshset::MeshSet) -> Result<(), Box<dyn Error>> {
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
@@ -5266,6 +5306,10 @@ fn retarget_project_mesh_assets(
         update_section_bounds(
             &mut mesh.lods[row.lod_index].sections[row.section_index],
             positions,
+        )?;
+        update_section_measures(
+            &mut mesh.lods[row.lod_index].sections[row.section_index],
+            primitive,
         )?;
         mesh.lods[row.lod_index].sections[row.section_index].bones = new_bones.clone();
 
