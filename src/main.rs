@@ -310,6 +310,94 @@ fn external_pointer_uses(document: &Document) -> BTreeMap<usize, usize> {
     uses
 }
 
+
+// Writes the collection's external-import table with each file GUID resolved to its EBX asset path.
+// Also records the Items array position(s) that point at each import, so the existing entries can
+// be compared directly with a newly appended entry.
+fn run_inspect_external_refs(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+    if args.len() != 4 {
+        return Err("Usage: reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>".into());
+    }
+    let data_root = PathBuf::from(&args[0]);
+    let oodle_path = PathBuf::from(&args[1]);
+    let output_dir = PathBuf::from(&args[2]);
+    let collection_path = args[3].to_string_lossy().into_owned();
+    fs::create_dir_all(&output_dir)?;
+
+    let folder = Folder::open(&data_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+    let source = Source { folder: &folder, base: Some(&folder), oodle: Some(&oodle) };
+
+    println!("Indexing EBX assets...");
+    let mut unread = Vec::new();
+    let index = build_global_index(&source, &folder, &mut unread)?;
+    let candidates = load_target_candidates(&source, &index, &collection_path)?;
+    if candidates.len() != 1 {
+        return Err(format!("Expected exactly one EBX named {collection_path}, found {}.", candidates.len()).into());
+    }
+    let collection = &candidates[0].document;
+    let uses = external_pointer_uses(collection);
+    let mut report = String::new();
+
+    let _ = writeln!(report, "External references in: {}", candidates[0].entry.name);
+    let _ = writeln!(report, "Collection file GUID: {}", guid_text(&collection.file_guid));
+    let _ = writeln!(report, "Root type: {}", collection.instances.iter().enumerate()
+        .find(|(_, instance)| instance.exported)
+        .and_then(|(i, _)| collection.type_name(i))
+        .unwrap_or("<unknown>"));
+    let _ = writeln!(report, "Import table entries: {}", collection.imports.len());
+    let _ = writeln!(report, "Unreadable EBX documents during index: {}", index.unreadable_documents);
+
+    let mut item_pointer_indices = BTreeMap::<usize, Vec<usize>>::new();
+    for (instance_index, instance) in collection.instances.iter().enumerate() {
+        let Some(object) = instance.object.as_ref() else { continue };
+        if let Some(Value::Array(items, _)) = object.field("Items") {
+            for (array_index, item) in items.iter().enumerate() {
+                if let Value::Pointer(Pointer::External(import_index)) = item {
+                    item_pointer_indices.entry(*import_index).or_default().push(array_index);
+                }
+            }
+            let _ = writeln!(report, "\nItems array found in instance {instance_index}: {} entries", items.len());
+        }
+    }
+
+    let mut cache = HashMap::new();
+    for (import_index, import) in collection.imports.iter().enumerate() {
+        let file_guid = guid_text(&import.file_guid);
+        let class_guid = guid_text(&import.class_guid);
+        let asset_path = index.guid_names.get(&import.file_guid)
+            .map(str::to_owned)
+            .unwrap_or_else(|| "<asset path unresolved>".to_owned());
+        let resolved = cached_document_by_guid(&source, &index, &import.file_guid, &mut cache)?;
+        let class_type = resolved.as_ref()
+            .map(|(_, document)| imported_instance_type_name(document, &import.class_guid))
+            .unwrap_or("<target EBX unresolved>");
+        let item_positions = item_pointer_indices.get(&import_index)
+            .map(|positions| positions.iter().map(usize::to_string).collect::<Vec<_>>().join(", "))
+            .unwrap_or_else(|| "<not referenced by Items array>".to_owned());
+
+        let _ = writeln!(report, "\n[{import_index}]");
+        let _ = writeln!(report, "Asset: {asset_path}");
+        let _ = writeln!(report, "File Guid: {file_guid}");
+        let _ = writeln!(report, "Class: {class_guid}");
+        let _ = writeln!(report, "Resolved class type: {class_type}");
+        let _ = writeln!(report, "External pointer uses: {}", uses.get(&import_index).copied().unwrap_or(0));
+        let _ = writeln!(report, "Items array position(s): {item_positions}");
+    }
+
+    if !unread.is_empty() {
+        let _ = writeln!(report, "\nIndex warnings: {}", unread.len());
+        for warning in unread.iter().take(MAX_UNREAD_IN_REPORT) {
+            let _ = writeln!(report, "  {warning}");
+        }
+    }
+
+    let output_path = output_dir.join("external_references.txt");
+    fs::write(&output_path, report)?;
+    println!("Wrote {}", output_path.display());
+    Ok(())
+}
+
 fn collect_resource_ids_in_value(value: &Value, ids: &mut BTreeSet<u64>) {
     match value {
         Value::Resource(id) if *id != 0 => {
@@ -3705,6 +3793,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
+        eprintln!("       reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>");
         std::process::exit(2);
     };
     if first_arg == "discover" {
@@ -3715,6 +3804,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if first_arg == "inspect-bundlereftable" {
         return run_bundle_ref_inspection(args.collect());
+    }
+    if first_arg == "inspect-external-refs" {
+        return run_inspect_external_refs(args.collect());
     }
     let data_root = first_arg;
     let Some(oodle_path) = args.next() else {
