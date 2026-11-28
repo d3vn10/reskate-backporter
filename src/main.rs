@@ -2713,6 +2713,8 @@ fn graph_asset_to_project(
     node: &GraphNode,
     item_path: &str,
     donor_item: &str,
+    donor_bundle: &str,
+    donor_superbundle: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let links = outgoing_links(graph, &node.id);
     match node.kind.as_str() {
@@ -2767,9 +2769,10 @@ fn graph_asset_to_project(
                 String::new()
             };
 
-            let mut bundles: Vec<String> = locations.iter().map(|row| row.entry.bundle.clone()).collect();
-            bundles.sort();
-            bundles.dedup();
+            // The source bundle may not exist in ReSkate. Place this copied
+            // dependency beside the selected ReSkate donor, whose bundle hash
+            // is already known to Studio.
+            let bundles = vec![donor_bundle.to_owned()];
             Ok(Some(ProjectAsset {
                 kind: 1,
                 added: !reskate_index.by_name.contains_key(&path.to_ascii_lowercase()),
@@ -2814,10 +2817,7 @@ fn graph_asset_to_project(
             } else {
                 String::new()
             };
-            let mut bundles: Vec<String> = locations.iter().filter(|row| row.entry.resource_type == Some(resource_type))
-                .map(|row| row.entry.bundle.clone()).collect();
-            bundles.sort();
-            bundles.dedup();
+            let bundles = vec![donor_bundle.to_owned()];
             Ok(Some(ProjectAsset {
                 kind: 2,
                 added: !existing,
@@ -2899,14 +2899,8 @@ fn graph_asset_to_project(
             for (i, byte) in id.iter_mut().enumerate() {
                 *byte = u8::from_str_radix(std::str::from_utf8(&id_bytes[i * 2..i * 2 + 2])?, 16)?;
             }
-            let mut bundles: Vec<String> = locations.iter()
-                .filter(|row| row.entry.bundle != "__toc_chunk__")
-                .map(|row| row.entry.bundle.clone()).collect();
-            bundles.sort();
-            bundles.dedup();
-            let superbundles: Vec<String> = locations.iter()
-                .map(|row| row.entry.toc.to_ascii_lowercase().trim_end_matches(".toc").to_owned())
-                .collect::<BTreeSet<_>>().into_iter().collect();
+            let bundles = vec![donor_bundle.to_owned()];
+            let superbundles = vec![donor_superbundle.to_owned()];
             let existing = reskate_index.by_chunk_guid.contains_key(&raw_key);
             Ok(Some(ProjectAsset {
                 kind: 3,
@@ -3608,6 +3602,7 @@ fn build_bundle_ref_table_project_asset(
     reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
     graph: &DependencyGraph,
+    donor_bundle: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let mut presets: Vec<String> = graph.nodes.iter()
         .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
@@ -3622,7 +3617,8 @@ fn build_bundle_ref_table_project_asset(
     if let Some((reskate_location, reskate_data, reskate_meta)) =
         find_bundle_ref_table_resource_optional(reskate, reskate_index)? {
         let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
-            &reskate_data, &reskate_meta, &source_data, &source_meta, &presets,
+            &reskate_data, &reskate_meta, &source_data, &source_meta,
+            &presets, donor_bundle, false,
         )?;
         let rid = reskate_location.entry.resource_id
             .ok_or("ReSkate bundle-reference table has no resource ID")?;
@@ -3653,12 +3649,13 @@ fn build_bundle_ref_table_project_asset(
     // Some ReSkate builds have no BundleRefTableResource at all. In that case
     // copy the source table as a new resource; never substitute a different
     // ReSkate table merely because it is the only candidate in the index.
-    let source_table = parse_bundle_ref_table(&source_data, &source_meta)?;
-    for preset in &presets {
-        if !source_table.presets.contains_key(preset) {
-            return Err(format!("Source BundleRefTableResource has no registration for appearance preset {preset}.").into());
-        }
-    }
+    // With no ReSkate table, the source table becomes the base table. Reassign
+    // only the incoming costume's preset registrations to the selected donor
+    // bundle, retaining every other source registration as stored.
+    let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
+        &source_data, &source_meta, &source_data, &source_meta,
+        &presets, donor_bundle, true,
+    )?;
     let rid = source_location.entry.resource_id
         .ok_or("Source bundle-reference table has no resource ID")?;
     let bundles: Vec<String> = source_index.by_resource_id.get(&rid).into_iter().flatten()
@@ -3671,7 +3668,7 @@ fn build_bundle_ref_table_project_asset(
         res_type: source_location.entry.resource_type
             .ok_or("Source bundle-reference table has no resource type")?,
         res_rid: rid,
-        res_meta: source_meta.to_vec(),
+        res_meta: merged_meta,
         id: [0; 16],
         bundles,
         superbundles: Vec::new(),
@@ -3681,7 +3678,7 @@ fn build_bundle_ref_table_project_asset(
         logical_offset: 0,
         logical_size: 0,
         first_mip: -1,
-        data: source_data,
+        data: merged_data,
     }))
 }
 
@@ -3695,6 +3692,8 @@ fn build_project_assets(
     collection: &Document,
     item_path: &str,
     donor_item: &str,
+    donor_bundle: &str,
+    donor_superbundle: &str,
 ) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
     let incomplete: Vec<String> = graph.nodes.iter()
         .filter(|node| node.kind == "unresolved_asset_path" || node.status != "present")
@@ -3714,7 +3713,8 @@ fn build_project_assets(
     let mut seen = BTreeSet::new();
     for node in &graph.nodes {
         if let Some(asset) = graph_asset_to_project(
-            source, source_index, reskate, reskate_index, graph, node, item_path, donor_item,
+            source, source_index, reskate, reskate_index, graph, node,
+            item_path, donor_item, donor_bundle, donor_superbundle,
         )? {
             let key = (asset.kind, asset.name.to_ascii_lowercase());
             if seen.insert(key.clone()) {
@@ -3737,7 +3737,7 @@ fn build_project_assets(
     }
 
     if let Some(bundle_table) = build_bundle_ref_table_project_asset(
-        source, source_index, reskate, reskate_index, graph,
+        source, source_index, reskate, reskate_index, graph, donor_bundle,
     )? {
         if let Some(existing) = assets.iter_mut().find(|asset| {
             asset.kind == 2 && asset.name.eq_ignore_ascii_case(&bundle_table.name)
