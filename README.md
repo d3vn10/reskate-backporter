@@ -68,6 +68,25 @@ The existing Rust project already includes:
 
 The intended result is an automated cosmetic backporting workflow, not just a dependency scanner or asset extraction utility.
 
+## Reusable asset index caches
+
+Generate one cache for each installation. This scans the TOCs and bundle manifests once and stores the resulting EBX GUID/name table, asset lookup indexes, and CAS file locations in a versioned `.bin` file:
+
+```powershell
+cargo run --release -- index "G:\\UpdatedGame\\Data" "G:\\UpdatedGame\\oo2core_9_win64.dll" ".\\source_game.bin"
+cargo run --release -- index "G:\\ReSkate\\Data" "G:\\UpdatedGame\\oo2core_9_win64.dll" ".\\reskate_game.bin"
+```
+
+Use the cache paths anywhere an indexed Data folder is accepted, including both inputs to `compare`:
+
+```powershell
+cargo run --release -- compare ".\\source_game.bin" ".\\reskate_game.bin" "G:\\UpdatedGame\\oo2core_9_win64.dll" ".\\out" "items/cust_tops/source_item" "items/cust_tops/reskate_donor"
+```
+
+The normal extraction command also accepts a cache in place of its Data-folder argument. The cache records the original Data-folder path, so the tool still opens that installation to read asset payloads; it simply skips rebuilding the manifest indexes.
+
+Caches are intentionally not refreshed or validated against the game files. Rebuild them with `index` whenever the corresponding Data installation changes. The cache format is versioned and incompatible versions are rejected with an instruction to regenerate the file.
+
 ## Inspecting the BundleRefTable
 
 Use this command when `compare` fails while parsing `cas_main_bundlereftable`. It extracts the table from both installations without requiring the current table parser to accept the layout:
