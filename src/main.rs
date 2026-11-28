@@ -4699,9 +4699,17 @@ fn verify_render_skeleton_compatibility(
         &mesh_location.entry.toc, &mesh_location.entry.bundle, mesh_rid,
     )?;
     let source_mesh = meshset::read_resource(&source_mesh_resource.bytes, &source_mesh_resource.meta)?;
-    let skinned = source_mesh.lods.iter()
-        .flat_map(|lod| &lod.sections)
-        .any(|section| !section.bones.is_empty());
+    let skinned = source_mesh.mesh_type() == Some(meshset::MeshType::Skinned)
+        || source_mesh.mesh_type() == Some(meshset::MeshType::Composite)
+        || source_mesh.bone_ids.is_some()
+        || source_mesh.lods.iter().any(|lod| {
+            lod.bone_map.is_some()
+                || lod.sections.iter().any(|section| {
+                    !section.bones.is_empty()
+                        || section.decl.element(meshset::usage::BLEND_INDICES).is_some()
+                        || section.decl.element(meshset::usage::BLEND_WEIGHTS).is_some()
+                })
+        });
     // A rigid MeshSet has no render-skeleton palette to retarget.
     if !skinned {
         return Ok(());
@@ -4716,6 +4724,34 @@ fn verify_render_skeleton_compatibility(
     for field in ["BoneNames", "BoneNameHashes", "Hierarchy", "LocalPose", "ModelPose", "InverseModelPose"] {
         if source_object.field(field) != target_object.field(field) {
             return Err(format!("Source and ReSkate default render skeletons differ in {field}; the skinned MeshSet cannot be copied without retargeting and rebuilding it.").into());
+        }
+    }
+
+    let bone_count = match source_object.field("BoneNames") {
+        Some(Value::Array(names, _)) => names.len(),
+        _ => return Err("Source render skeleton has no BoneNames array.".into()),
+    };
+    for (lod_index, lod) in source_mesh.lods.iter().enumerate() {
+        for (section_index, section) in lod.sections.iter().enumerate() {
+            if let Some(bone) = section.bones.iter().copied().find(|bone| usize::from(*bone) >= bone_count) {
+                return Err(format!(
+                    "Source MeshSet LOD {lod_index} section {section_index} names bone {bone}, but its render skeleton has {bone_count} bones."
+                ).into());
+            }
+        }
+        if let Some(map) = &lod.bone_map {
+            if let Some(bone) = map.iter().copied().find(|bone| usize::try_from(*bone).map_or(true, |index| index >= bone_count)) {
+                return Err(format!(
+                    "Source MeshSet LOD {lod_index} bone map names bone {bone}, but its render skeleton has {bone_count} bones."
+                ).into());
+            }
+        }
+    }
+    if let Some(ids) = &source_mesh.bone_ids {
+        if let Some(bone) = ids.iter().copied().find(|bone| usize::from(*bone) >= bone_count) {
+            return Err(format!(
+                "Source MeshSet bounded-bone table names bone {bone}, but its render skeleton has {bone_count} bones."
+            ).into());
         }
     }
     Ok(())
