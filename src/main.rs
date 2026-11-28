@@ -3858,7 +3858,7 @@ fn project_assets_from_costume_fbmod(
     let mut converted = Vec::new();
     let mut seen = BTreeMap::<(u32, String), Vec<u8>>::new();
     for entry in &modified.entries {
-        let kind = match entry.body {
+        let kind = match &entry.body {
             Body::Ebx => 1,
             Body::Res(_) => 2,
             Body::Chunk(_) => 3,
