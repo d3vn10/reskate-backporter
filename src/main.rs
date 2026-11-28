@@ -3675,8 +3675,14 @@ fn build_bundle_ref_table_project_asset(
     graph: &DependencyGraph,
     donor_bundle: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
+    // The item graph can contain both appearance presets (AssetTypeId 3)
+    // and DingoMorphPreset assets (AssetTypeId 1). Both use the costume's
+    // cas_main_bundlereftable lookup and must be registered with its bundle.
     let mut presets: Vec<String> = graph.nodes.iter()
-        .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
+        .filter(|node| matches!(
+            node.root_type.as_deref(),
+            Some("AppearanceShaderExpressionPreset" | "DingoMorphPreset")
+        ))
         .filter_map(|node| node.path.clone())
         .collect();
     presets.sort();
