@@ -4674,6 +4674,712 @@ fn read_unique_skeleton(
     Ok(documents.into_values().next().unwrap())
 }
 
+
+struct PendingMeshSection {
+    lod_index: usize,
+    section_index: usize,
+    chunk_index: usize,
+    layout: meshset::Section,
+    old_bones: Vec<u16>,
+    entity: primase_core::Entity,
+}
+
+#[derive(Clone, Copy)]
+struct BoneBoundsAccumulator {
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+impl BoneBoundsAccumulator {
+    fn new(point: [f32; 3]) -> Self {
+        Self { min: point, max: point }
+    }
+
+    fn include(&mut self, point: [f32; 3]) {
+        for axis in 0..3 {
+            self.min[axis] = self.min[axis].min(point[axis]);
+            self.max[axis] = self.max[axis].max(point[axis]);
+        }
+    }
+}
+
+fn parent_joint_name(skeleton: &Skeleton, joint: &primase_core::Joint) -> Option<String> {
+    joint.parent.and_then(|parent| {
+        skeleton.joints.iter()
+            .find(|candidate| candidate.id == parent)
+            .map(|candidate| candidate.name.clone())
+    })
+}
+
+/// Match render joints by name and parent name. A matching name alone is not sufficient:
+/// a bone that moved to a different branch is not a safe skinning correspondence.
+fn render_joint_pairs(
+    source: &Skeleton,
+    target: &Skeleton,
+) -> Result<BTreeMap<JointId, JointId>, Box<dyn Error>> {
+    let mut target_by_key = BTreeMap::<(String, Option<String>), Vec<JointId>>::new();
+    for joint in &target.joints {
+        target_by_key
+            .entry((joint.name.clone(), parent_joint_name(target, joint)))
+            .or_default()
+            .push(joint.id);
+    }
+
+    let mut pairs = BTreeMap::new();
+    let mut used_targets = BTreeSet::new();
+    for joint in &source.joints {
+        let key = (joint.name.clone(), parent_joint_name(source, joint));
+        let Some(candidates) = target_by_key.get(&key) else {
+            continue;
+        };
+        if candidates.len() != 1 {
+            return Err(format!(
+                "Render bone {:?} has {} target matches with the same parent; refusing an ambiguous retarget.",
+                joint.name,
+                candidates.len(),
+            ).into());
+        }
+        let target_joint = candidates[0];
+        if !used_targets.insert(target_joint) {
+            return Err(format!(
+                "More than one source render bone maps to target bone {:?}.",
+                joint.name,
+            ).into());
+        }
+        pairs.insert(joint.id, target_joint);
+    }
+
+    if pairs.is_empty() {
+        return Err("Source and ReSkate render skeletons have no unambiguous bone-name and parent matches.".into());
+    }
+    Ok(pairs)
+}
+
+/// Resolve a source joint to its direct target match, or its nearest mapped ancestor.
+/// This mirrors RetargetSkin's UnmappedJoints::Ancestor policy for MeshSet-level bone tables.
+fn mapped_target_joint(
+    source_joint: JointId,
+    source: &Skeleton,
+    pairs: &BTreeMap<JointId, JointId>,
+) -> Result<JointId, Box<dyn Error>> {
+    let mut current = Some(source_joint);
+    while let Some(joint_id) = current {
+        if let Some(target) = pairs.get(&joint_id) {
+            return Ok(*target);
+        }
+        current = source.joints.iter()
+            .find(|joint| joint.id == joint_id)
+            .and_then(|joint| joint.parent);
+    }
+    Err(format!(
+        "Source render bone {:?} has no mapped ancestor; its skin cannot be transferred to ReSkate.",
+        source_joint,
+    ).into())
+}
+
+fn put_mesh_f32(bytes: &mut [u8], at: usize, value: f32, what: &str) -> Result<(), Box<dyn Error>> {
+    if !value.is_finite() {
+        return Err(format!("{what} contains a non-finite value.").into());
+    }
+    bytes.get_mut(at..at + 4)
+        .ok_or_else(|| format!("{what} write at {at:#x} is outside the record"))?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn write_mesh_element(
+    chunk: &mut [u8],
+    section: &meshset::Section,
+    usage: u8,
+    data: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    let element = section.decl.element(usage)
+        .ok_or_else(|| format!("{} has no vertex element with usage {usage}.", section.name))?;
+    let size = meshset::format::size(element.format)
+        .ok_or_else(|| format!("{} usage {usage} has unknown format {}.", section.name, element.format))?;
+    let vertices = usize::try_from(section.vertices)?;
+    if data.len() != vertices.checked_mul(size).ok_or("Vertex element size overflow")? {
+        return Err(format!(
+            "{} usage {usage} has {} output bytes for {vertices} vertices of {size} bytes.",
+            section.name, data.len(),
+        ).into());
+    }
+    let stream = usize::from(element.stream);
+    let stride = usize::from(*section.decl.strides.get(stream)
+        .ok_or_else(|| format!("{} usage {usage} names missing stream {stream}.", section.name))?);
+    let start = section.stream_offset(stream)
+        .ok_or_else(|| format!("{} usage {usage} has no stream offset.", section.name))?
+        .checked_add(usize::from(element.offset))
+        .ok_or("Vertex element offset overflow")?;
+
+    for vertex in 0..vertices {
+        let src = vertex * size;
+        let dst = start.checked_add(vertex.checked_mul(stride).ok_or("Vertex stride overflow")?)
+            .ok_or("Vertex offset overflow")?;
+        chunk.get_mut(dst..dst + size)
+            .ok_or_else(|| format!("{} usage {usage} vertex {vertex} exceeds its geometry chunk.", section.name))?
+            .copy_from_slice(&data[src..src + size]);
+    }
+    Ok(())
+}
+
+fn encode_retargeted_positions(
+    section: &meshset::Section,
+    positions: &[[f32; 3]],
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let element = section.decl.element(meshset::usage::POSITION)
+        .ok_or_else(|| format!("{} has no position element.", section.name))?;
+    let mut bytes = Vec::with_capacity(positions.len() * meshset::format::size(element.format).unwrap_or(0));
+    match element.format {
+        meshset::format::HALF4 => {
+            for position in positions {
+                for value in [position[0], position[1], position[2], 1.0] {
+                    if !value.is_finite() {
+                        return Err(format!("{} has a non-finite retargeted position.", section.name).into());
+                    }
+                    bytes.extend_from_slice(&half::f16::from_f32(value).to_bits().to_le_bytes());
+                }
+            }
+        }
+        meshset::format::FLOAT3 => {
+            for position in positions {
+                for value in position {
+                    if !value.is_finite() {
+                        return Err(format!("{} has a non-finite retargeted position.", section.name).into());
+                    }
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        format => {
+            return Err(format!(
+                "{} stores positions in unsupported format {format}; refusing to rewrite its geometry.",
+                section.name,
+            ).into());
+        }
+    }
+    Ok(bytes)
+}
+
+fn quantize_skin_weights(weights: [f32; 4], section: &str, vertex: usize) -> Result<[u8; 4], Box<dyn Error>> {
+    if weights.iter().any(|weight| !weight.is_finite() || *weight < 0.0) {
+        return Err(format!("{section} vertex {vertex} has invalid retargeted skin weights.").into());
+    }
+    let sum: f64 = weights.iter().map(|weight| f64::from(*weight)).sum();
+    if sum <= 1.0e-8 {
+        return Ok([0; 4]);
+    }
+
+    let scaled: [f64; 4] = weights.map(|weight| f64::from(weight) * 255.0 / sum);
+    let mut result = [0u8; 4];
+    let mut fractions = [(0usize, 0.0f64); 4];
+    let mut used = 0u32;
+    for index in 0..4 {
+        let floor = scaled[index].floor().clamp(0.0, 255.0) as u32;
+        result[index] = u8::try_from(floor)?;
+        used += floor;
+        fractions[index] = (index, scaled[index] - f64::from(floor));
+    }
+    fractions.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let remaining = 255u32.saturating_sub(used);
+    for &(index, _) in fractions.iter().take(usize::try_from(remaining)?) {
+        result[index] = result[index].saturating_add(1);
+    }
+    Ok(result)
+}
+
+fn encode_retargeted_skin(
+    section: &meshset::Section,
+    primitive: &Primitive,
+    palette_len: usize,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<[f32; 4]>), Box<dyn Error>> {
+    let joints = match primitive.streams.get(&Semantic::Joints(0)) {
+        Some(Stream::U8x4(values)) => values.iter().map(|row| row.map(u16::from)).collect::<Vec<_>>(),
+        Some(Stream::U16x4(values)) => values.clone(),
+        other => return Err(format!("{} retarget produced unsupported blend indices: {other:?}.", section.name).into()),
+    };
+    let weights = match primitive.streams.get(&Semantic::Weights(0)) {
+        Some(Stream::F32x4(values)) => values.clone(),
+        other => return Err(format!("{} retarget produced unsupported blend weights: {other:?}.", section.name).into()),
+    };
+    if primitive.streams.keys().any(|semantic| matches!(semantic, Semantic::Joints(1..) | Semantic::Weights(1..))) {
+        return Err(format!("{} retarget requires more than four influences per vertex; its stored declaration has one set.", section.name).into());
+    }
+    if joints.len() != weights.len() || joints.len() != usize::try_from(section.vertices)? {
+        return Err(format!("{} retargeted joint/weight stream counts do not match its vertex count.", section.name).into());
+    }
+
+    let mut joint_bytes = Vec::with_capacity(joints.len() * 8);
+    let mut weight_bytes = Vec::with_capacity(weights.len() * 4);
+    for (vertex, (joint_row, weight_row)) in joints.iter().zip(&weights).enumerate() {
+        for &slot in joint_row {
+            if usize::from(slot) >= palette_len {
+                return Err(format!(
+                    "{} vertex {vertex} names palette slot {slot}, but the retargeted palette has {palette_len} bones.",
+                    section.name,
+                ).into());
+            }
+            joint_bytes.extend_from_slice(&slot.to_le_bytes());
+        }
+        weight_bytes.extend_from_slice(&quantize_skin_weights(*weight_row, &section.name, vertex)?);
+    }
+    Ok((joint_bytes, weight_bytes, weights))
+}
+
+fn encode_retargeted_tangents(
+    section: &meshset::Section,
+    primitive: &Primitive,
+) -> Result<Option<Vec<u8>>, Box<dyn Error>> {
+    if section.decl.element(meshset::usage::TANGENT_SPACE).is_none() {
+        return Ok(None);
+    }
+    let normals = match primitive.streams.get(&Semantic::Normal) {
+        Some(Stream::F32x3(values)) => values,
+        _ => return Err(format!("{} has a tangent frame but no retargeted normal stream.", section.name).into()),
+    };
+    let tangents = match primitive.streams.get(&Semantic::Tangent(0)) {
+        Some(Stream::F32x4(values)) => values,
+        _ => return Err(format!("{} has a tangent frame but no retargeted tangent stream.", section.name).into()),
+    };
+    if normals.len() != tangents.len() || normals.len() != usize::try_from(section.vertices)? {
+        return Err(format!("{} retargeted tangent stream counts do not match its vertex count.", section.name).into());
+    }
+    let mut bytes = Vec::with_capacity(normals.len() * 4);
+    for (normal, tangent_) in normals.iter().zip(tangents) {
+        let encoded = tangent::encode(*normal, [tangent_[0], tangent_[1], tangent_[2]], tangent_[3])
+            .ok_or_else(|| format!("{} contains a degenerate retargeted tangent frame.", section.name))?;
+        bytes.extend_from_slice(&encoded);
+    }
+    Ok(Some(bytes))
+}
+
+fn update_section_bounds(
+    section: &mut meshset::Section,
+    positions: &[[f32; 3]],
+) -> Result<(), Box<dyn Error>> {
+    let Some(first) = positions.first() else {
+        return Err(format!("{} has no vertices after retarget.", section.name).into());
+    };
+    let mut min = *first;
+    let mut max = *first;
+    for position in positions.iter().skip(1) {
+        if position.iter().any(|value| !value.is_finite()) {
+            return Err(format!("{} has a non-finite retargeted position.", section.name).into());
+        }
+        for axis in 0..3 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    for axis in 0..3 {
+        put_mesh_f32(&mut section.record, 0x150 + axis * 4, min[axis], "MeshSet section bounds")?;
+        put_mesh_f32(&mut section.record, 0x160 + axis * 4, max[axis], "MeshSet section bounds")?;
+    }
+    put_mesh_f32(&mut section.record, 0x15c, 0.0, "MeshSet section bounds")?;
+    put_mesh_f32(&mut section.record, 0x16c, 0.0, "MeshSet section bounds")?;
+    Ok(())
+}
+
+fn update_meshset_bounds(mesh: &mut meshset::MeshSet) -> Result<(), Box<dyn Error>> {
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    let mut any = false;
+    for section in mesh.lods.iter().flat_map(|lod| &lod.sections) {
+        for axis in 0..3 {
+            let read = |at: usize| -> Result<f32, Box<dyn Error>> {
+                let raw: [u8; 4] = section.record.get(at..at + 4)
+                    .ok_or("MeshSet section bounds are truncated")?
+                    .try_into()?;
+                Ok(f32::from_le_bytes(raw))
+            };
+            min[axis] = min[axis].min(read(0x150 + axis * 4)?);
+            max[axis] = max[axis].max(read(0x160 + axis * 4)?);
+        }
+        any = true;
+    }
+    if !any {
+        return Ok(());
+    }
+    for axis in 0..3 {
+        put_mesh_f32(&mut mesh.header, 0x10 + axis * 4, min[axis], "MeshSet bounds")?;
+        put_mesh_f32(&mut mesh.header, 0x20 + axis * 4, max[axis], "MeshSet bounds")?;
+    }
+    put_mesh_f32(&mut mesh.header, 0x1c, 0.0, "MeshSet bounds")?;
+    put_mesh_f32(&mut mesh.header, 0x2c, 0.0, "MeshSet bounds")?;
+    Ok(())
+}
+
+fn apply_bone_transform(transform: &primase_core::Transform, point: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        point[0] * transform.cols[0][axis]
+            + point[1] * transform.cols[1][axis]
+            + point[2] * transform.cols[2][axis]
+            + transform.cols[3][axis]
+    })
+}
+
+fn encode_bone_bound(bounds: BoneBoundsAccumulator) -> [u8; meshset::BOUNDS] {
+    let mut bytes = [0u8; meshset::BOUNDS];
+    for axis in 0..3 {
+        bytes[axis * 4..axis * 4 + 4].copy_from_slice(&bounds.min[axis].to_le_bytes());
+        bytes[16 + axis * 4..16 + axis * 4 + 4].copy_from_slice(&bounds.max[axis].to_le_bytes());
+    }
+    bytes
+}
+
+fn remap_section_mask(
+    mask: &[u8; meshset::MASK],
+    old_bones: &[u16],
+    new_bones: &[u16],
+    source: &Skeleton,
+    pairs: &BTreeMap<JointId, JointId>,
+) -> Result<[u8; meshset::MASK], Box<dyn Error>> {
+    let mut output = [0u8; meshset::MASK];
+    for bit in 0..meshset::MASK * 8 {
+        if mask[bit / 8] & (1 << (bit % 8)) == 0 {
+            continue;
+        }
+        let Some(&old_bone) = old_bones.get(bit) else {
+            return Err(format!(
+                "A MeshSet section bone mask sets palette bit {bit}, but the section has only {} bones.",
+                old_bones.len(),
+            ).into());
+        };
+        let target = mapped_target_joint(JointId(u32::from(old_bone)), source, pairs)?;
+        if let Some(slot) = new_bones.iter().position(|bone| u32::from(*bone) == target.0) {
+            output[slot / 8] |= 1 << (slot % 8);
+        }
+    }
+    Ok(output)
+}
+
+/// Retarget the source cosmetic's MeshSet from its source render skeleton onto ReSkate's render skeleton.
+/// The vertex positions, tangent frames, blend indices, section palettes, LOD bone maps, bone bounds and
+/// shape-target chunks are all kept in the FBPROJECT's original asset graph; only their skin data is rewritten.
+fn retarget_project_mesh_assets(
+    assets: &mut [ProjectAsset],
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+) -> Result<(bool, String), Box<dyn Error>> {
+    let source_document = read_unique_skeleton(source, source_index)?;
+    let target_document = read_unique_skeleton(reskate, reskate_index)?;
+    let mut world = World::new();
+    let source_entity = read_skeleton(&source_document, "source render skeleton", &mut world)
+        .map_err(|error| format!("Could not read the source render skeleton: {error}"))?;
+    let target_entity = read_skeleton(&target_document, "ReSkate render skeleton", &mut world)
+        .map_err(|error| format!("Could not read the ReSkate render skeleton: {error}"))?;
+    let source_skeleton = world.get::<Skeleton>(source_entity)
+        .cloned().ok_or("Source render skeleton reader produced no core.skeleton")?;
+    let target_skeleton = world.get::<Skeleton>(target_entity)
+        .cloned().ok_or("ReSkate render skeleton reader produced no core.skeleton")?;
+    let source_asset = world.get::<SkateSkeletonAsset>(source_entity)
+        .cloned().ok_or("Source render skeleton reader produced no skate.skeleton_asset")?;
+    let target_asset = world.get::<SkateSkeletonAsset>(target_entity)
+        .cloned().ok_or("ReSkate render skeleton reader produced no skate.skeleton_asset")?;
+
+    if source_skeleton == target_skeleton
+        && source_asset.model_pose == target_asset.model_pose
+        && source_asset.inverse_model_pose == target_asset.inverse_model_pose
+    {
+        return Ok((false, "Source and ReSkate render skeletons match; the source MeshSet and its geometry chunks are carried over unchanged.".to_owned()));
+    }
+
+    let pairs = render_joint_pairs(&source_skeleton, &target_skeleton)?;
+    let pair_rows: Vec<(JointId, JointId)> = pairs.iter().map(|(from, to)| (*from, *to)).collect();
+    let map_entity = world.spawn();
+    world.insert(map_entity, JointMap {
+        from: source_entity,
+        to: target_entity,
+        pairs: pair_rows,
+    });
+
+    let mesh_indices: Vec<usize> = assets.iter().enumerate()
+        .filter(|(_, asset)| asset.kind == 2 && asset.res_type == MESHSET)
+        .map(|(index, _)| index)
+        .collect();
+    if mesh_indices.len() != 1 {
+        return Err(format!("Expected exactly one source cosmetic MeshSet to retarget, found {}.", mesh_indices.len()).into());
+    }
+    let mesh_index = mesh_indices[0];
+    let meta: &[u8; 16] = assets[mesh_index].res_meta.as_slice().try_into()
+        .map_err(|_| "Source MeshSet resource metadata is not 16 bytes")?;
+    let mut mesh = meshset::read_resource(&assets[mesh_index].data, meta)?;
+    let mut chunk_data = BTreeMap::<usize, Vec<u8>>::new();
+    let mut pending = Vec::<PendingMeshSection>::new();
+
+    for lod_index in 0..mesh.lods.len() {
+        let lod = mesh.lods[lod_index].clone();
+        if lod.chunk.iter().all(|byte| *byte == 0) {
+            return Err(format!(
+                "MeshSet LOD {lod_index} stores inline geometry in its tail; retargeting this non-chunk LOD is not implemented."
+            ).into());
+        }
+        let chunk_name = guid_text(&lod.chunk);
+        let chunk_index = assets.iter().position(|asset| {
+            asset.kind == 3 && asset.name.eq_ignore_ascii_case(&chunk_name)
+        }).ok_or_else(|| format!(
+            "Source MeshSet LOD {lod_index} geometry chunk {chunk_name} is absent from the project dependency closure."
+        ))?;
+        let data = chunk_data.entry(chunk_index)
+            .or_insert_with(|| assets[chunk_index].data.clone());
+
+        for section_index in 0..lod.sections.len() {
+            let section = &lod.sections[section_index];
+            let decoded = frostbite_geometry::decode(data, &lod, section)?;
+            let blend_indices = decoded.raw.iter()
+                .find(|raw| raw.usage == meshset::usage::BLEND_INDICES);
+            let blend_weights = decoded.raw.iter()
+                .find(|raw| raw.usage == meshset::usage::BLEND_WEIGHTS);
+            if blend_indices.is_none() && blend_weights.is_none() {
+                continue;
+            }
+            let (Some(blend_indices), Some(blend_weights)) = (blend_indices, blend_weights) else {
+                return Err(format!("{} has only one of its blend-index and blend-weight streams.", section.name).into());
+            };
+            let joints = blend_indices.joints()
+                .ok_or_else(|| format!("{} blend indices are not stored as Frostbite USHORT4.", section.name))?;
+            let weights = blend_weights.weights()
+                .ok_or_else(|| format!("{} blend weights are not stored as Frostbite UBYTE4N.", section.name))?;
+            if joints.len() != usize::try_from(section.vertices)? || weights.len() != joints.len() {
+                return Err(format!("{} blend stream counts do not match its vertex count.", section.name).into());
+            }
+            if section.bones.is_empty() {
+                return Err(format!("{} has skin streams but no section bone palette.", section.name).into());
+            }
+
+            let mut streams = decoded.streams;
+            streams.insert(Semantic::Joints(0), Stream::U16x4(joints));
+            streams.insert(Semantic::Weights(0), Stream::U8x4(weights));
+
+            if let Some(raw_tangent) = decoded.raw.iter()
+                .find(|raw| raw.usage == meshset::usage::TANGENT_SPACE) {
+                if raw_tangent.size != 4 || raw_tangent.format != meshset::format::UBYTE4N
+                    || raw_tangent.data.len() != usize::try_from(section.vertices)? * 4 {
+                    return Err(format!("{} tangent frames use an unsupported stored layout.", section.name).into());
+                }
+                let frames: Vec<tangent::Frame> = raw_tangent.data.as_chunks::<4>().0
+                    .iter().map(|bytes| tangent::decode(*bytes)).collect();
+                streams.insert(Semantic::Normal, Stream::F32x3(frames.iter().map(|frame| frame.normal).collect()));
+                streams.insert(Semantic::Tangent(0), Stream::F32x4(frames.iter()
+                    .map(|frame| [frame.tangent[0], frame.tangent[1], frame.tangent[2], frame.sign])
+                    .collect()));
+            }
+
+            let primitive = Primitive {
+                topology: Topology::Triangles,
+                streams,
+                indices: Some(decoded.indices),
+                material: Some(section.name.clone()),
+            };
+            let mut palette = Vec::with_capacity(section.bones.len());
+            for &bone in &section.bones {
+                let index = usize::from(bone);
+                let inverse_bind = *source_asset.inverse_model_pose.get(index)
+                    .ok_or_else(|| format!(
+                        "{} palette names source skeleton bone {bone}, but the skeleton has {} bones.",
+                        section.name, source_asset.inverse_model_pose.len(),
+                    ))?;
+                palette.push(Slot {
+                    joint: JointId(u32::from(bone)),
+                    inverse_bind,
+                });
+            }
+
+            let entity = world.spawn();
+            world.insert(entity, Mesh::new(vec![primitive]));
+            world.insert(entity, Skin {
+                influences: vec![Some(Influences::Streams { sets: 1 })],
+                weights: WeightRule::EngineNormalizes { floor: 0.001 },
+                bindings: vec![Binding {
+                    id: BindingId(0),
+                    skeleton: source_entity,
+                    palettes: vec![Some(palette)],
+                    deformation: Deformation::Linear,
+                }],
+            });
+            pending.push(PendingMeshSection {
+                lod_index,
+                section_index,
+                chunk_index,
+                layout: section.clone(),
+                old_bones: section.bones.clone(),
+                entity,
+            });
+        }
+    }
+
+    if pending.is_empty() {
+        return Ok((false, "The source MeshSet has no skinned sections; its geometry is carried over unchanged.".to_owned()));
+    }
+
+    let retarget = RetargetSkin {
+        unmapped: UnmappedJoints::Ancestor,
+        placement: Placement::Automatic,
+        fit: Fit::Positions,
+    };
+    let mut log = PassLog::default();
+    retarget.run(&mut world, &mut log)
+        .map_err(|error| format!("Primase skin retarget failed: {error}"))?;
+
+    let mut bone_bounds = BTreeMap::<u32, BoneBoundsAccumulator>::new();
+    let mut retargeted_vertices = 0usize;
+    let mut retargeted_sections = 0usize;
+
+    for row in &pending {
+        let transformed_mesh = world.get::<Mesh>(row.entity)
+            .ok_or("RetargetSkin removed a retargeted MeshSet section mesh")?;
+        let transformed_skin = world.get::<Skin>(row.entity)
+            .ok_or("RetargetSkin removed a retargeted MeshSet section skin")?;
+        let primitive = transformed_mesh.primitives().first()
+            .ok_or("RetargetSkin produced a MeshSet section with no primitive")?;
+        let [binding] = transformed_skin.bindings.as_slice() else {
+            return Err(format!("{} retarget produced {} bindings instead of one.", row.layout.name, transformed_skin.bindings.len()).into());
+        };
+        let palette = binding.palettes.first().and_then(Option::as_ref)
+            .ok_or_else(|| format!("{} retarget produced no bone palette.", row.layout.name))?;
+        if palette.is_empty() {
+            return Err(format!("{} has no weighted vertices after skin retarget.", row.layout.name).into());
+        }
+        let new_bones: Vec<u16> = palette.iter().map(|slot| {
+            u16::try_from(slot.joint.0).map_err(|_| format!("Target bone {} does not fit a MeshSet u16 palette.", slot.joint.0))
+        }).collect::<Result<_, _>>()?;
+
+        let positions = match primitive.streams.get(&Semantic::Position) {
+            Some(Stream::F32x3(values)) => values,
+            _ => return Err(format!("{} retarget did not produce float3 positions.", row.layout.name).into()),
+        };
+        let position_bytes = encode_retargeted_positions(&row.layout, positions)?;
+        let (joint_bytes, weight_bytes, float_weights) = encode_retargeted_skin(&row.layout, primitive, palette.len())?;
+        let tangent_bytes = encode_retargeted_tangents(&row.layout, primitive)?;
+
+        let data = chunk_data.get_mut(&row.chunk_index)
+            .ok_or("Retargeted MeshSet geometry chunk disappeared")?;
+        write_mesh_element(data, &row.layout, meshset::usage::POSITION, &position_bytes)?;
+        write_mesh_element(data, &row.layout, meshset::usage::BLEND_INDICES, &joint_bytes)?;
+        write_mesh_element(data, &row.layout, meshset::usage::BLEND_WEIGHTS, &weight_bytes)?;
+        if let Some(tangent_bytes) = tangent_bytes {
+            write_mesh_element(data, &row.layout, meshset::usage::TANGENT_SPACE, &tangent_bytes)?;
+        }
+
+        update_section_bounds(
+            &mut mesh.lods[row.lod_index].sections[row.section_index],
+            positions,
+        )?;
+        mesh.lods[row.lod_index].sections[row.section_index].bones = new_bones.clone();
+
+        if let Some(masks) = mesh.lods[row.lod_index].bone_masks.as_mut() {
+            if let Some(mask) = masks.get_mut(row.section_index) {
+                *mask = remap_section_mask(
+                    mask,
+                    &row.old_bones,
+                    &new_bones,
+                    &source_skeleton,
+                    &pairs,
+                )?;
+            }
+        }
+
+        let joint_rows = match primitive.streams.get(&Semantic::Joints(0)) {
+            Some(Stream::U8x4(values)) => values.iter().map(|row| row.map(u32::from)).collect::<Vec<_>>(),
+            Some(Stream::U16x4(values)) => values.iter().map(|row| row.map(u32::from)).collect::<Vec<_>>(),
+            _ => return Err(format!("{} retarget has no supported joint-index stream.", row.layout.name).into()),
+        };
+        for (vertex, (position, (joint_row, weight_row))) in positions.iter()
+            .zip(joint_rows.iter().zip(float_weights.iter())).enumerate() {
+            for lane in 0..4 {
+                if weight_row[lane] <= 0.0 {
+                    continue;
+                }
+                let slot = usize::try_from(joint_row[lane])?;
+                let bone = palette.get(slot)
+                    .ok_or_else(|| format!("{} vertex {vertex} names missing target palette slot {slot}.", row.layout.name))?
+                    .joint.0;
+                let inverse = target_asset.inverse_model_pose.get(usize::try_from(bone)?)
+                    .ok_or_else(|| format!("Target render skeleton has no inverse model pose for bone {bone}."))?;
+                let local = apply_bone_transform(inverse, *position);
+                bone_bounds.entry(bone)
+                    .and_modify(|bounds| bounds.include(local))
+                    .or_insert_with(|| BoneBoundsAccumulator::new(local));
+            }
+        }
+
+        retargeted_vertices += positions.len();
+        retargeted_sections += 1;
+    }
+
+    for lod in &mut mesh.lods {
+        if let Some(bone_map) = lod.bone_map.as_mut() {
+            for bone in bone_map {
+                if *bone == u32::MAX {
+                    continue;
+                }
+                *bone = mapped_target_joint(JointId(*bone), &source_skeleton, &pairs)?.0;
+            }
+        }
+    }
+
+    let mapped_bone_ids = mesh.bone_ids.as_ref().map(|bones| {
+        bones.iter().map(|bone| {
+            mapped_target_joint(JointId(u32::from(*bone)), &source_skeleton, &pairs)
+                .and_then(|target| u16::try_from(target.0).map_err(|_| format!("Target bone {} does not fit u16.", target.0).into()))
+        }).collect::<Result<Vec<_>, Box<dyn Error>>>()
+    }).transpose()?;
+    if let Some(bones) = mapped_bone_ids {
+        let mut unique = BTreeSet::new();
+        mesh.bone_ids = Some(bones.into_iter().filter(|bone| unique.insert(*bone)).collect());
+    }
+
+    if mesh.bone_bounds.is_some() {
+        let bone_ids: Vec<u16> = if let Some(bones) = &mesh.bone_ids {
+            bones.clone()
+        } else {
+            (0..target_skeleton.joints.len())
+                .map(|index| u16::try_from(index).map_err(|_| format!("Target render skeleton has more than 65535 bones.")))
+                .collect::<Result<_, _>>()?
+        };
+        let bounds = bone_ids.iter().map(|bone| {
+            let value = bone_bounds.get(&u32::from(*bone)).copied()
+                .unwrap_or_else(|| BoneBoundsAccumulator::new([0.0; 3]));
+            encode_bone_bound(value)
+        }).collect();
+        mesh.bone_bounds = Some(bounds);
+    }
+    if mesh.header.len() >= meshset::HEADER_BONES {
+        let all_bones = u16::try_from(target_skeleton.joints.len())
+            .map_err(|_| "Target render skeleton has more than 65535 bones")?;
+        let bounded = u16::try_from(mesh.bone_ids.as_ref().map_or(0, Vec::len))
+            .map_err(|_| "MeshSet has more than 65535 bounded bones")?;
+        mesh.header[0xc4..0xc6].copy_from_slice(&all_bones.to_le_bytes());
+        mesh.header[0xc6..0xc8].copy_from_slice(&bounded.to_le_bytes());
+    }
+
+    update_meshset_bounds(&mut mesh)?;
+    for (chunk_index, data) in chunk_data {
+        assets[chunk_index].data = data;
+    }
+    let (mesh_bytes, mesh_meta) = meshset::write(&mesh)?;
+    let read_back = meshset::read_resource(&mesh_bytes, &mesh_meta)?;
+    let (checked_bytes, checked_meta) = meshset::write(&read_back)?;
+    if checked_bytes != mesh_bytes || checked_meta != mesh_meta {
+        return Err("Retargeted MeshSet failed its Frostbite read/write identity check.".into());
+    }
+    assets[mesh_index].data = mesh_bytes;
+    assets[mesh_index].res_meta = mesh_meta.to_vec();
+
+    let mut report = String::new();
+    let _ = writeln!(report, "Source render skeleton bones: {}", source_skeleton.joints.len());
+    let _ = writeln!(report, "ReSkate render skeleton bones: {}", target_skeleton.joints.len());
+    let _ = writeln!(report, "Direct name-and-parent bone matches: {}", pairs.len());
+    let _ = writeln!(report, "Retargeted MeshSet sections: {retargeted_sections}");
+    let _ = writeln!(report, "Retargeted vertices: {retargeted_vertices}");
+    for (name, count) in log.approximations {
+        let _ = writeln!(report, "  {name}: {count}");
+    }
+    Ok((true, report))
+}
+
 fn verify_render_skeleton_compatibility(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
