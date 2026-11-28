@@ -2734,19 +2734,20 @@ fn graph_asset_to_project(
             let (_location, data, document) = selected
                 .ok_or_else(|| format!("Could not load source EBX {path} with the GUID recorded in its dependency graph"))?;
 
-            // An EBX that is byte-for-byte identical at the same path is already
-            // supplied by the installed ReSkate game. Keep the cosmetic root
-            // itself in the project so its donor metadata is retained.
+            // Keep the existing ReSkate bundle association when this path is
+            // already present. Only genuinely new EBXs are placed beside the donor.
+            let existing_locations = reskate_index.by_name
+                .get(&path.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
             if !path.eq_ignore_ascii_case(item_path) {
-                if let Some(existing_locations) = reskate_index.by_name.get(&path.to_ascii_lowercase()) {
-                    for existing in existing_locations {
-                        let existing_data = reskate.payload(
-                            existing.entry.file,
-                            usize::try_from(existing.entry.size)?,
-                        )?;
-                        if existing_data == data {
-                            return Ok(None);
-                        }
+                for existing in &existing_locations {
+                    let existing_data = reskate.payload(
+                        existing.entry.file,
+                        usize::try_from(existing.entry.size)?,
+                    )?;
+                    if existing_data == data {
+                        return Ok(None);
                     }
                 }
             }
@@ -2769,13 +2770,18 @@ fn graph_asset_to_project(
                 String::new()
             };
 
-            // The source bundle may not exist in ReSkate. Place this copied
-            // dependency beside the selected ReSkate donor, whose bundle hash
-            // is already known to Studio.
-            let bundles = vec![donor_bundle.to_owned()];
+            let mut bundles: Vec<String> = existing_locations.iter()
+                .map(|location| location.entry.bundle.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if bundles.is_empty() {
+                // A genuinely new EBX is placed beside the selected ReSkate donor.
+                bundles.push(donor_bundle.to_owned());
+            }
             Ok(Some(ProjectAsset {
                 kind: 1,
-                added: !reskate_index.by_name.contains_key(&path.to_ascii_lowercase()),
+                added: existing_locations.is_empty(),
                 name: path.to_owned(),
                 user_data,
                 res_type: 0,
@@ -2810,17 +2816,25 @@ fn graph_asset_to_project(
                     return Ok(None);
                 }
             }
-            let existing = existing_rows.iter()
-                .any(|row| row.entry.resource_type == Some(resource_type));
+            let existing_locations: Vec<_> = existing_rows.iter()
+                .filter(|row| row.entry.resource_type == Some(resource_type))
+                .collect();
             let user_data = if resource_type == TEXTURE {
                 "reskate-cosmetic-texture:v1".to_owned()
             } else {
                 String::new()
             };
-            let bundles = vec![donor_bundle.to_owned()];
+            let mut bundles: Vec<String> = existing_locations.iter()
+                .map(|row| row.entry.bundle.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if bundles.is_empty() {
+                bundles.push(donor_bundle.to_owned());
+            }
             Ok(Some(ProjectAsset {
                 kind: 2,
-                added: !existing,
+                added: existing_locations.is_empty(),
                 name: resource.name,
                 user_data,
                 res_type: resource.rtype,
@@ -2852,15 +2866,14 @@ fn graph_asset_to_project(
                 .or_else(|| locations.iter().find(|row| row.entry.index == usize::MAX))
                 .ok_or_else(|| format!("Source chunk {guid} has no location"))?;
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
-            if let Some(existing_locations) = reskate_index.by_chunk_guid.get(&raw_key) {
-                for existing in existing_locations {
-                    let existing_data = reskate.payload(
-                        existing.entry.file,
-                        usize::try_from(existing.entry.size)?,
-                    )?;
-                    if existing_data == data {
-                        return Ok(None);
-                    }
+            let existing_locations = reskate_index.by_chunk_guid.get(&raw_key).cloned().unwrap_or_default();
+            for existing in &existing_locations {
+                let existing_data = reskate.payload(
+                    existing.entry.file,
+                    usize::try_from(existing.entry.size)?,
+                )?;
+                if existing_data == data {
+                    return Ok(None);
                 }
             }
             let is_texture_chunk = graph.edges.iter()
@@ -2899,12 +2912,25 @@ fn graph_asset_to_project(
             for (i, byte) in id.iter_mut().enumerate() {
                 *byte = u8::from_str_radix(std::str::from_utf8(&id_bytes[i * 2..i * 2 + 2])?, 16)?;
             }
-            let bundles = vec![donor_bundle.to_owned()];
-            let superbundles = vec![donor_superbundle.to_owned()];
-            let existing = reskate_index.by_chunk_guid.contains_key(&raw_key);
+            let mut bundles: Vec<String> = existing_locations.iter()
+                .filter(|row| row.entry.bundle != "__toc_chunk__")
+                .map(|row| row.entry.bundle.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if bundles.is_empty() {
+                bundles.push(donor_bundle.to_owned());
+            }
+            // Even when a chunk GUID exists elsewhere, make it available to
+            // the selected donor's superbundle for this newly registered item.
+            let mut superbundles: BTreeSet<String> = existing_locations.iter()
+                .filter(|row| row.entry.bundle != "__toc_chunk__")
+                .map(|row| row.entry.toc.to_ascii_lowercase().trim_end_matches(".toc").to_owned())
+                .collect();
+            superbundles.insert(donor_superbundle.to_owned());
             Ok(Some(ProjectAsset {
                 kind: 3,
-                added: !existing,
+                added: existing_locations.is_empty(),
                 name: guid.to_owned(),
                 user_data,
                 res_type: 0,
@@ -2912,7 +2938,7 @@ fn graph_asset_to_project(
                 res_meta: Vec::new(),
                 id,
                 bundles,
-                superbundles,
+                superbundles: superbundles.into_iter().collect(),
                 links,
                 range_start: 0,
                 range_end: 0,
