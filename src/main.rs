@@ -5146,6 +5146,16 @@ fn retarget_project_mesh_assets(
     let meta: &[u8; 16] = assets[mesh_index].res_meta.as_slice().try_into()
         .map_err(|_| "Source MeshSet resource metadata is not 16 bytes")?;
     let mut mesh = meshset::read_resource(&assets[mesh_index].data, meta)?;
+    match mesh.mesh_type() {
+        Some(meshset::MeshType::Skinned) => {}
+        Some(meshset::MeshType::Rigid) => {
+            return Ok((false, "The source MeshSet is rigid; its geometry is carried over unchanged.".to_owned()));
+        }
+        Some(meshset::MeshType::Composite) => {
+            return Err("The source MeshSet is composite. Its rigid bone attachments and section masks require a different retarget path; refusing to copy it against a different render skeleton.".into());
+        }
+        None => return Err("The source MeshSet has an unknown mesh type; refusing to retarget its skin.".into()),
+    }
     let mut chunk_data = BTreeMap::<usize, Vec<u8>>::new();
     let mut pending = Vec::<PendingMeshSection>::new();
 
@@ -5283,8 +5293,11 @@ fn retarget_project_mesh_assets(
             return Err(format!("{} has no weighted vertices after skin retarget.", row.layout.name).into());
         }
         let new_bones: Vec<u16> = palette.iter().map(|slot| {
-            u16::try_from(slot.joint.0).map_err(|_| format!("Target bone {} does not fit a MeshSet u16 palette.", slot.joint.0))
-        }).collect::<Result<_, _>>()?;
+            u16::try_from(slot.joint.0)
+                .map_err(|_| -> Box<dyn Error> {
+                    format!("Target bone {} does not fit a MeshSet u16 palette.", slot.joint.0).into()
+                })
+        }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
 
         let positions = match primitive.streams.get(&Semantic::Position) {
             Some(Stream::F32x3(values)) => values,
