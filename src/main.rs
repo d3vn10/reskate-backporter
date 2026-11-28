@@ -4672,7 +4672,41 @@ fn verify_render_skeleton_compatibility(
     source_index: &GlobalAssetIndex,
     reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
 ) -> Result<(), Box<dyn Error>> {
+    let mesh_nodes: Vec<&GraphNode> = graph.nodes.iter()
+        .filter(|node| {
+            node.kind == "resource"
+                && node.resource_type.as_deref()
+                    .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                    == Some(MESHSET)
+        })
+        .collect();
+    if mesh_nodes.len() != 1 {
+        return Err(format!(
+            "Expected one source MeshSet dependency for skeleton compatibility, found {}.",
+            mesh_nodes.len()
+        ).into());
+    }
+    let mesh_rid = u64::from_str_radix(
+        mesh_nodes[0].resource_id.as_deref().unwrap_or("").trim_start_matches("0x"),
+        16,
+    )?;
+    let mesh_location = source_index.by_resource_id.get(&mesh_rid)
+        .and_then(|rows| rows.iter().find(|row| row.entry.resource_type == Some(MESHSET)))
+        .ok_or_else(|| format!("Source MeshSet {mesh_rid:#018x} is missing from the index."))?;
+    let source_mesh_resource = source.resource(
+        &mesh_location.entry.toc, &mesh_location.entry.bundle, mesh_rid,
+    )?;
+    let source_mesh = meshset::read_resource(&source_mesh_resource.bytes, &source_mesh_resource.meta)?;
+    let skinned = source_mesh.lods.iter()
+        .flat_map(|lod| &lod.sections)
+        .any(|section| !section.bones.is_empty());
+    // A rigid MeshSet has no render-skeleton palette to retarget.
+    if !skinned {
+        return Ok(());
+    }
+
     let source_doc = read_unique_skeleton(source, source_index)?;
     let target_doc = read_unique_skeleton(reskate, reskate_index)?;
     let source_object = source_doc.instances.first().and_then(|instance| instance.object.as_ref())
@@ -5447,7 +5481,9 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         .trim_end_matches(".toc")
         .to_owned();
 
-    verify_render_skeleton_compatibility(&source, &source_index, &reskate, &reskate_index)?;
+    verify_render_skeleton_compatibility(
+        &source, &source_index, &reskate, &reskate_index, &source_graph,
+    )?;
     let project_assets = build_project_assets(
         &source,
         &source_index,
