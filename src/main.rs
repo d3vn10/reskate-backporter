@@ -3762,8 +3762,8 @@ fn build_bundle_ref_table_project_asset(
     donor_bundle: &str,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     // The item graph can contain both appearance presets (AssetTypeId 3)
-    // and DingoMorphPreset assets (AssetTypeId 1). Both use the costume's
-    // cas_main_bundlereftable lookup and must be registered with its bundle.
+    // and DingoMorphPreset assets (AssetTypeId 1). Both use the shared
+    // cas_main_bundlereftable lookup and must be registered with a bundle.
     let mut presets: Vec<String> = graph.nodes.iter()
         .filter(|node| matches!(
             node.root_type.as_deref(),
@@ -3813,7 +3813,7 @@ fn build_bundle_ref_table_project_asset(
     // copy the source table as a new resource; never substitute a different
     // ReSkate table merely because it is the only candidate in the index.
     // With no ReSkate table, the source table becomes the base table. Reassign
-    // only the incoming costume's preset registrations to the selected donor
+    // only the incoming item's preset registrations to the selected donor
     // bundle, retaining every other source registration as stored.
     let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
         &source_data, &source_meta, &source_data, &source_meta,
@@ -4556,7 +4556,7 @@ fn make_document_project_asset(
 }
 
 /// Create the EBX, Texture RES and pixel chunk directly as FBPROJECT assets.
-/// The new chunk joins the target superbundle; no costume FBMOD or MeshSet is needed.
+/// The new chunk joins the target superbundle; no intermediate FBMOD is needed.
 fn make_texture_project_assets(
     name: &str,
     document: Document,
