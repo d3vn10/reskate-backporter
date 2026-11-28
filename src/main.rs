@@ -4210,14 +4210,20 @@ fn build_source_texture_replacements(
     Ok(replacements)
 }
 
-fn shape_targets_present(mod_file: &Fbmod, oodle: &Oodle) -> Result<bool, Box<dyn Error>> {
+fn source_shape_target_chunks(
+    mod_file: &Fbmod,
+    oodle: &Oodle,
+) -> Result<Vec<(String, usize)>, Box<dyn Error>> {
+    let mut chunks = Vec::new();
     for entry in &mod_file.entries {
-        if !matches!(entry.body, Body::Chunk(_)) { continue; }
+        if !matches!(&entry.body, Body::Chunk(_)) { continue; }
         let Some(stored) = &entry.stored else { continue };
         let bytes = mod_file.payload(stored.index, Some(oodle))?;
-        if morphs::targets(&bytes)?.is_some() { return Ok(true); }
+        if let Some(targets) = morphs::targets(&bytes)? {
+            chunks.push((entry.name.clone(), targets.len()));
+        }
     }
-    Ok(false)
+    Ok(chunks)
 }
 
 /// Source and ReSkate MeshSets address the default render skeleton by bone index.
@@ -4316,11 +4322,10 @@ fn apply_costume_donor_pipeline(
     } else {
         None
     };
-    let neutralised = if shape_targets_present(&mod_file, oodle)? {
-        Some(morphs::neutralise(&mut mod_file, Some(oodle))?)
-    } else {
-        None
-    };
+    // This path copies the source MeshSet and its own target chunks together. Those
+    // chunks already describe this exact mesh; neutralising them would erase the
+    // source cosmetic's body-shape deformation. Validate and preserve them unchanged.
+    let source_shape_chunks = source_shape_target_chunks(&mod_file, oodle)?;
     mod_file.drop_unused_payloads();
     let encoded = fbmod::write(&mod_file)?;
     let checked = fbmod::read(&encoded)?;
@@ -4355,14 +4360,11 @@ fn apply_costume_donor_pipeline(
     } else {
         let _ = writeln!(report, "Thumbnails retained: shared source dependencies were detected.");
     }
-    if let Some(report_morphs) = &neutralised {
-        let _ = writeln!(report, "Body-shape target chunks neutralised: {}", report_morphs.chunks.len());
-        for (name, sections) in &report_morphs.chunks {
-            let _ = writeln!(report, "  {name}: {sections} section(s)");
-        }
-    } else {
-        let _ = writeln!(report, "Body-shape targets: no target chunks were present.");
+    let _ = writeln!(report, "Source body-shape target chunks preserved: {}", source_shape_chunks.len());
+    for (name, sections) in &source_shape_chunks {
+        let _ = writeln!(report, "  {name}: {sections} section(s)");
     }
+    let _ = writeln!(report, "No donor morph neutralisation was applied because the source mesh and its own targets were copied together.");
     let _ = writeln!(report, "Processed FBMOD entries: {}", checked.entries.iter().filter(|entry| !matches!(entry.body, Body::Embedded)).count());
     let _ = writeln!(report, "FBPROJECT assets: {}", final_assets.len());
     Ok((final_assets, report))
