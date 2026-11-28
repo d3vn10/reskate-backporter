@@ -3323,18 +3323,17 @@ fn merge_bundle_ref_table(
         if source_bundle_name.is_empty() {
             return Err(format!("Source preset {path} is assigned to the null bundle.").into());
         }
-        expected_assignments.insert(path.clone(), target_bundle);
-
         if let Some(existing_bundle) = base.presets.get(path).copied() {
-            if existing_bundle == target_bundle {
+            if !allow_reassign_existing {
+                // A preset already registered in ReSkate remains assigned to its
+                // installed bundle. The selected donor bundle is only the fallback
+                // for genuinely new registrations in this backport.
+                expected_assignments.insert(path.clone(), existing_bundle);
                 continue;
             }
-            if !allow_reassign_existing {
-                return Err(format!(
-                    "ReSkate already registers {path} in a different bundle (ReSkate assignment: {}, selected donor bundle: {}).",
-                    base.bundle_names.get(existing_bundle as usize).map(String::as_str).unwrap_or("<invalid>"),
-                    target_bundle_name
-                ).into());
+            if existing_bundle == target_bundle {
+                expected_assignments.insert(path.clone(), target_bundle);
+                continue;
             }
 
             // This branch is used only when ReSkate has no table and the source
@@ -3350,10 +3349,12 @@ fn merge_bundle_ref_table(
             if updated == 0 {
                 return Err(format!("BundleRefTable lists {path} but no lookup row could be remapped.").into());
             }
+            expected_assignments.insert(path.clone(), target_bundle);
             changed += 1;
             continue;
         }
 
+        expected_assignments.insert(path.clone(), target_bundle);
         let full_hash = bundle_ref_hash(path);
         if hashes.contains(&full_hash) {
             return Err(format!("BundleRefTable hash collision for appearance preset {path}.").into());
