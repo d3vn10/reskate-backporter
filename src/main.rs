@@ -4150,7 +4150,10 @@ fn read_source_thumbnail(
     else {
         return Ok(None);
     };
-    let resource = source.resource(donor.toc, donor.bundle, rid)?;
+    let resource = match source.resource(donor.toc, donor.bundle, rid) {
+        Ok(resource) => resource,
+        Err(_) => return Ok(None),
+    };
     if resource.rtype != TEXTURE {
         return Ok(None);
     }
@@ -4390,6 +4393,20 @@ fn donor_texture_imports(
                     guid_text(&import.class_guid),
                 ).into());
             }
+            let Some(rid) = document.instances.first()
+                .and_then(|instance| instance.object.as_ref())
+                .and_then(|object| object.field("Resource"))
+                .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
+            else {
+                continue;
+            };
+            let resource = match reskate.resource(donor.toc, donor.bundle, rid) {
+                Ok(resource) if resource.rtype == TEXTURE => resource,
+                _ => continue,
+            };
+            if texture::read(&resource.bytes).is_err() {
+                continue;
+            }
 
             if ambiguous_roles.contains(&role) {
                 continue;
@@ -4461,6 +4478,9 @@ fn rewire_presets_to_donor_textures(
     let mut replacements_by_role = BTreeMap::new();
     let mut unambiguous_source_nodes = BTreeSet::new();
     for (role, rows) in candidates {
+        if !donor_imports.contains_key(&role) {
+            continue;
+        }
         let Some((_, first)) = rows.first() else { continue };
         if rows.iter().any(|(_, replacement)| replacement != first) {
             continue;
@@ -4664,7 +4684,22 @@ fn donor_thumbnail_inputs_available(
             Ok(slot) => slot,
             Err(_) => return Ok(false),
         };
-        if !index.contains_key(&cdn.imports[texture_slot].file_guid) {
+        let Some(texture_entry) = index.get(&cdn.imports[texture_slot].file_guid) else {
+            return Ok(false);
+        };
+        let texture_document = reskate.read_ebx(texture_entry)?;
+        let Some(rid) = texture_document.instances.first()
+            .and_then(|instance| instance.object.as_ref())
+            .and_then(|object| object.field("Resource"))
+            .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
+        else {
+            return Ok(false);
+        };
+        let resource = match reskate.resource(donor.toc, donor.bundle, rid) {
+            Ok(resource) if resource.rtype == TEXTURE => resource,
+            _ => return Ok(false),
+        };
+        if texture::read(&resource.bytes).is_err() {
             return Ok(false);
         }
     }
@@ -4677,7 +4712,6 @@ fn apply_costume_donor_pipeline(
     source_found: &FoundAsset,
     source_graph: &DependencyGraph,
     reskate: &Source<'_>,
-    reskate_index: &GlobalAssetIndex,
     donor_found: &FoundAsset,
     donor_graph: &DependencyGraph,
     original_assets: Vec<ProjectAsset>,
@@ -5387,7 +5421,6 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &source_found[0],
         &source_graph,
         &reskate,
-        &reskate_index,
         &donor_found[0],
         &donor_graph,
         project_assets,
