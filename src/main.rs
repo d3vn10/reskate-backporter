@@ -4352,49 +4352,56 @@ fn read_source_texture_replacement(
 /// limited to EBXs the costume module can read from the selected donor bundle.
 fn donor_texture_imports(
     reskate: &Source<'_>,
-    reskate_index: &GlobalAssetIndex,
     donor_graph: &DependencyGraph,
     donor: &CostumeDonor<'_>,
 ) -> Result<BTreeMap<String, ImportReference>, Box<dyn Error>> {
-    let donor_ap_ids: BTreeSet<String> = donor_graph.nodes.iter()
-        .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
-        .map(|node| node.id.clone())
-        .collect();
     let donor_bundle_index = reskate.ebx_index(donor.toc, donor.bundle)?;
     let mut by_role = BTreeMap::new();
 
-    for edge in donor_graph.edges.iter().filter(|edge| {
-        donor_ap_ids.contains(&edge.from) && edge.kind == "EBXImport"
-    }) {
-        let Some(node) = donor_graph.nodes.iter().find(|node| node.id == edge.to) else { continue };
-        if node.kind != "ebx"
-            || !matches!(node.root_type.as_deref(), Some("TextureAsset" | "TextureArrayAsset")) {
+    for preset_node in donor_graph.nodes.iter()
+        .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset")) {
+        let Some(file_guid_text) = preset_node.file_guid.as_deref() else { continue };
+        let file_guid = guid_byte_orders(file_guid_text)?.1;
+        let Some(preset_entry) = donor_bundle_index.get(&file_guid) else {
+            // retexture only resolves imports through the same donor bundle, so
+            // presets outside that bundle cannot supply templates to this pass.
             continue;
-        }
-        let Some(path) = node.path.as_deref() else { continue };
-        let Some(role) = source_texture_role(path) else { continue };
-
-        // retexture::read_donor resolves by file GUID in this bundle, not by a
-        // global name lookup. Only use templates the public API can actually read.
-        let mut matching = donor_bundle_index.values()
-            .filter(|entry| entry.name.eq_ignore_ascii_case(path));
-        let Some(entry) = matching.next() else { continue };
-        if matching.next().is_some() {
-            return Err(format!("Donor texture {path} is ambiguous in {}/{}.", donor.toc, donor.bundle).into());
-        }
-        let document = reskate.read_ebx(entry)?;
-        if node.file_guid.as_deref() != Some(guid_text(&document.file_guid).as_str()) {
-            return Err(format!("Donor texture {path} changed while resolving its import.").into());
-        }
-        let Some(instance) = document.instances.iter().find(|instance| instance.exported) else {
-            return Err(format!("Donor texture {path} has no exported instance.").into());
         };
-        by_role.entry(role).or_insert(ImportReference {
-            file_guid: document.file_guid,
-            class_guid: instance.guid,
-        });
+        let preset = reskate.read_ebx(preset_entry)?;
+        if preset.root_type != "AppearanceShaderExpressionPreset" {
+            return Err(format!("Donor preset {} resolved to an unexpected EBX type {}.", preset_entry.name, preset.root_type).into());
+        }
+
+        for import in &preset.imports {
+            let Some(texture_entry) = donor_bundle_index.get(&import.file_guid) else { continue };
+            let document = reskate.read_ebx(texture_entry)?;
+            if !matches!(document.root_type.as_str(), "TextureAsset" | "TextureArrayAsset") {
+                continue;
+            }
+            let Some(role) = source_texture_role(&texture_entry.name) else { continue };
+            if !document.instances.iter().any(|instance| {
+                instance.exported && instance.guid == import.class_guid
+            }) {
+                return Err(format!(
+                    "Donor preset {} imports {} with class GUID {}, but that document has no matching exported instance.",
+                    preset_entry.name,
+                    texture_entry.name,
+                    guid_text(&import.class_guid),
+                ).into());
+            }
+
+            if let Some(previous) = by_role.get(&role) {
+                if previous != import {
+                    // Two donor textures with the same role but different import
+                    // identities cannot safely share one replacement asset.
+                    by_role.remove(&role);
+                    continue;
+                }
+            } else {
+                by_role.insert(role, *import);
+            }
+        }
     }
-    let _ = reskate_index; // The donor bundle index above is the authoritative import scope.
     Ok(by_role)
 }
 
@@ -4411,7 +4418,7 @@ fn rewire_presets_to_donor_textures(
     donor: &CostumeDonor<'_>,
     assets: &mut [ProjectAsset],
 ) -> Result<(BTreeMap<String, Replacement>, BTreeSet<String>, BTreeSet<String>), Box<dyn Error>> {
-    let donor_imports = donor_texture_imports(reskate, reskate_index, donor_graph, donor)?;
+    let donor_imports = donor_texture_imports(reskate, donor_graph, donor)?;
     if donor_imports.is_empty() {
         // Texture assets outside the donor bundle cannot be used as Primase
         // donor templates. Leave source imports and dependencies untouched.
