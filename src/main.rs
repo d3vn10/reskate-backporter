@@ -3910,7 +3910,7 @@ fn read_project_meshset(asset: &ProjectAsset) -> Result<meshset::MeshSet, Box<dy
     let meta: &[u8; 16] = asset.res_meta.as_slice().try_into()?;
     let decoded = meshset::read_resource(&asset.data, meta)?;
     let (round_trip, round_trip_meta) = meshset::write(&decoded)?;
-    if round_trip != asset.data || &round_trip_meta[..] != meta {
+    if round_trip != asset.data || round_trip_meta != *meta {
         return Err(format!(
             "MeshSet resource {} failed Primase's read/write identity check.",
             asset.name
