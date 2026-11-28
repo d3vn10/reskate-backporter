@@ -2342,7 +2342,19 @@ fn validate_fbproject(data: &[u8], expected_assets: usize) -> Result<(), Box<dyn
         let meta_size = usize::try_from(project_read_u64(data, &mut at)?)?;
         if base_kind != 2 && meta_size != 0 { return Err("Non-RES FBPROJECT asset has resource metadata".into()); }
         project_skip(data, &mut at, meta_size)?;
-        project_skip(data, &mut at, 32)?;
+        let primary_id = data.get(at..at + 16).ok_or("Truncated FBPROJECT primary GUID")?;
+        at += 16;
+        let chunk_id = data.get(at..at + 16).ok_or("Truncated FBPROJECT chunk GUID")?;
+        at += 16;
+        match base_kind {
+            1 if primary_id.iter().all(|byte| *byte == 0) || chunk_id.iter().any(|byte| *byte != 0) =>
+                return Err("FBPROJECT EBX asset has invalid GUID fields".into()),
+            2 if primary_id.iter().any(|byte| *byte != 0) || chunk_id.iter().any(|byte| *byte != 0) =>
+                return Err("FBPROJECT RES asset has unexpected GUID fields".into()),
+            3 if primary_id.iter().any(|byte| *byte != 0) || chunk_id.iter().all(|byte| *byte == 0) =>
+                return Err("FBPROJECT chunk asset has invalid GUID fields".into()),
+            _ => {}
+        }
         project_skip(data, &mut at, 4 * 3 + 8 + 4)?;
         for _ in 0..3 {
             let entries = usize::try_from(project_read_u32(data, &mut at)?)?;
@@ -2378,7 +2390,7 @@ fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<
         project_u64(&mut out, if asset.kind == 2 { asset.res_rid } else { 0 });
         project_u64(&mut out, if asset.kind == 2 { asset.res_meta.len() as u64 } else { 0 });
         if asset.kind == 2 { out.extend_from_slice(&asset.res_meta); }
-        if asset.kind == 2 { out.extend_from_slice(&[0; 16]); } else { out.extend_from_slice(&asset.id); }
+        if asset.kind == 1 { out.extend_from_slice(&asset.id); } else { out.extend_from_slice(&[0; 16]); }
         if asset.kind == 3 { out.extend_from_slice(&asset.id); } else { out.extend_from_slice(&[0; 16]); }
         project_u32(&mut out, if asset.kind == 3 { asset.range_start } else { 0 });
         project_u32(&mut out, if asset.kind == 3 { asset.range_end } else { 0 });
