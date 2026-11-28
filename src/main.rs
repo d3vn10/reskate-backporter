@@ -4745,6 +4745,14 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
             &source, &source_index, &reskate, &reskate_index, &source_found[0],
         )?;
 
+    // The source game's bundle names are not necessarily registered in ReSkate.
+    // Put missing source dependencies in the selected ReSkate donor's known bundle.
+    let donor_bundle = donor_found[0].entry.bundle.clone();
+    let donor_superbundle = donor_found[0].entry.toc
+        .to_ascii_lowercase()
+        .trim_end_matches(".toc")
+        .to_owned();
+
     verify_render_skeleton_compatibility(&source, &source_index, &reskate, &reskate_index)?;
     let project_assets = build_project_assets(
         &source,
@@ -4756,6 +4764,8 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &collection_document,
         &source_item,
         &donor_item,
+        &donor_bundle,
+        &donor_superbundle,
     )?;
     let costume_name = costume_asset_name(&source_found[0].document, &source_item)?;
     let (project_assets, costume_pipeline_report) = apply_costume_donor_pipeline(
