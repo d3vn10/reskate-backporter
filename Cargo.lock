@@ -969,6 +969,9 @@ dependencies = [
  "primase-texcodec",
  "serde",
  "serde_json",
+ "half",
+ "primase-animation",
+ "primase-frostbite",
 ]
 
 [[package]]
