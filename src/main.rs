@@ -5093,6 +5093,12 @@ fn remap_section_mask(
         };
         let target = mapped_target_joint(JointId(u32::from(old_bone)), source, pairs)?;
         if let Some(slot) = new_bones.iter().position(|bone| u32::from(*bone) == target.0) {
+            if slot >= meshset::MASK * 8 {
+                return Err(format!(
+                    "Retargeted section palette has {slot} slots, beyond its {}-bit bone mask.",
+                    meshset::MASK * 8,
+                ).into());
+            }
             output[slot / 8] |= 1 << (slot % 8);
         }
     }
@@ -6344,6 +6350,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     println!("Source graph: {}", output_dir.join("source_graph.json").display());
     println!("Donor graph:  {}", output_dir.join("donor_graph.json").display());
     println!("Editable ReSkate Studio project: {}", registration.output_project);
+    println!("Costume pipeline: {}", output_dir.join("costume_pipeline_report.txt").display());
     println!("Project assets: {}", project_assets.len());
     println!("Open the .fbproject in ReSkate Studio, add it to the builder, and compile there.");
     Ok(())
