@@ -15,14 +15,21 @@ use frostbite_formats::{
     fbmod::{self, Body, ChunkInfo, Entry, Fbmod, ResInfo, Stored},
     folder::{EbxEntry, Folder, Source},
     toc::Loc,
-    guid_text, hex, meshset, texture,
+    guid_text, hex, meshset, tangent, texture,
     listing::Listed,
     names::GuidNames,
     MESHSET, TEXTURE,
 };
-use primase_core::TexFormat;
+use primase_animation::{Fit, Placement, RetargetSkin, UnmappedJoints};
+use primase_core::{
+    pass::{Pass, PassLog},
+    Binding, BindingId, Deformation, Influences, JointId, JointMap, Mesh, Primitive, Semantic,
+    Skeleton, Skin, Slot, Stream, TexFormat, Topology, WeightRule, World,
+};
+use primase_frostbite::geometry as frostbite_geometry;
 use primase_foundations::compress::oodle::{Oodle, Version};
 use primase_reskate::{
+    game::skeleton::{read_skeleton, SkateSkeletonAsset},
     costume::{self, morphs, presets, thumbnail},
     costume::textures::{self as costume_textures, Donor as CostumeDonor, HeaderUnknowns, Replacement},
     write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE},
