@@ -5212,8 +5212,9 @@ fn retarget_project_mesh_assets(
                     || raw_tangent.data.len() != usize::try_from(section.vertices)? * 4 {
                     return Err(format!("{} tangent frames use an unsupported stored layout.", section.name).into());
                 }
-                let frames: Vec<tangent::Frame> = raw_tangent.data.as_chunks::<4>().0
-                    .iter().map(|bytes| tangent::decode(*bytes)).collect();
+                let frames: Vec<tangent::Frame> = raw_tangent.data.chunks_exact(4)
+                    .map(|bytes| tangent::decode([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                    .collect();
                 streams.insert(Semantic::Normal, Stream::F32x3(frames.iter().map(|frame| frame.normal).collect()));
                 streams.insert(Semantic::Tangent(0), Stream::F32x4(frames.iter()
                     .map(|frame| [frame.tangent[0], frame.tangent[1], frame.tangent[2], frame.sign])
