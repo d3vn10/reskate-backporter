@@ -6560,6 +6560,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         "item_collection_registration.json",
         "item_collection_registration.txt",
         "item_collection_imports.txt",
+        "costume_pipeline_report.txt",
         "asset_pipeline_report.txt",
     ] {
         let path = output_dir.join(stale);
