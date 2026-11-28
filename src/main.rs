@@ -3223,19 +3223,28 @@ fn trace_guid_in_installation(
     let _ = writeln!(report, "\n[{label} installation]");
     let mut found = false;
 
-    if let Some(path) = index.guid_names.get(guid) {
-        let _ = writeln!(report, "EBX file GUID resolves to asset: {path}");
-        found = true;
-    }
+    let mut guid_candidates = vec![*guid];
+    let mut alternate = *guid;
+    alternate[..4].reverse();
+    alternate[4..6].reverse();
+    alternate[6..8].reverse();
+    if alternate != *guid { guid_candidates.push(alternate); }
 
-    let chunk_key = hex(guid).to_ascii_lowercase();
-    if let Some(locations) = index.by_chunk_guid.get(&chunk_key) {
-        let _ = writeln!(report, "Chunk GUID found in {} manifest/TOC location(s):", locations.len());
-        for location in locations {
-            let _ = writeln!(report, "  TOC={} Bundle={} Name={} EntryIndex={}",
-                location.entry.toc, location.entry.bundle, location.entry.name, location.entry.index);
+    for candidate in &guid_candidates {
+        if let Some(path) = index.guid_names.get(candidate) {
+            let _ = writeln!(report, "EBX file GUID resolves to asset: {path} (bytes {})", hex(candidate));
+            found = true;
         }
-        found = true;
+
+        let chunk_key = hex(candidate).to_ascii_lowercase();
+        if let Some(locations) = index.by_chunk_guid.get(&chunk_key) {
+            let _ = writeln!(report, "Chunk GUID found in {} manifest/TOC location(s), bytes {}:", locations.len(), chunk_key);
+            for location in locations {
+                let _ = writeln!(report, "  TOC={} Bundle={} Name={} EntryIndex={}",
+                    location.entry.toc, location.entry.bundle, location.entry.name, location.entry.index);
+            }
+            found = true;
+        }
     }
 
     let little = u64::from_le_bytes(guid[..8].try_into()?);
