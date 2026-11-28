@@ -4146,14 +4146,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
-        eprintln!("       reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>");\n        eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
+        eprintln!("       reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>");
+        eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>");
         eprintln!("       reskate-backporter trace-guid <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <GUID> <generated .fbproject>");
         std::process::exit(2);
     };
-    if first_arg == "index" {\n        return run_index(args.collect());\n    }\n    if first_arg == "discover" {
+    if first_arg == "index" {
+        return run_index(args.collect());\n    }\n    if first_arg == "discover" {
         return run_discovery(args.collect());
     }
     if first_arg == "compare" {
