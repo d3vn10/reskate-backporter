@@ -4165,33 +4165,59 @@ fn source_thumbnail_assets_are_exclusive(
     large: &SourceThumbnail,
 ) -> bool {
     let item_node = ebx_node_id(item_guid);
-    let cdn_ids: BTreeSet<String> = [small.cdn_name.as_str(), large.cdn_name.as_str()]
-        .iter()
-        .filter_map(|name| graph.nodes.iter().find(|node| node.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(name))))
-        .map(|node| node.id.clone())
-        .collect();
-    let texture_ids: BTreeSet<String> = [small.texture_name.as_str(), large.texture_name.as_str()]
-        .iter()
-        .filter_map(|name| graph.nodes.iter().find(|node| node.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(name))))
-        .map(|node| node.id.clone())
-        .collect();
-    if cdn_ids.len() != 2 || texture_ids.len() != 2 { return false; }
+    let node_for_path = |path: &str| -> Option<String> {
+        let mut matches = graph.nodes.iter()
+            .filter(|node| node.path.as_deref().is_some_and(|value| value.eq_ignore_ascii_case(path)));
+        let first = matches.next()?.id.clone();
+        if matches.next().is_some() { return None; }
+        Some(first)
+    };
+    let (Some(small_cdn), Some(large_cdn), Some(small_texture), Some(large_texture)) = (
+        node_for_path(&small.cdn_name),
+        node_for_path(&large.cdn_name),
+        node_for_path(&small.texture_name),
+        node_for_path(&large.texture_name),
+    ) else {
+        return false;
+    };
+    let cdn_ids: BTreeSet<String> = [small_cdn.clone(), large_cdn.clone()].into_iter().collect();
+    let texture_ids: BTreeSet<String> = [small_texture.clone(), large_texture.clone()].into_iter().collect();
+    if cdn_ids.len() != 2 || texture_ids.len() != 2 {
+        return false;
+    }
 
-    for edge in graph.edges.iter().filter(|edge| cdn_ids.contains(&edge.to)) {
-        if edge.from != item_node { return false; }
+    // Establish the complete item -> CDN -> texture -> resource -> chunk
+    // chain before removing any of these source dependencies from the project.
+    let has_edge = |from: &str, to: &str| graph.edges.iter().any(|edge| edge.from == from && edge.to == to);
+    if !has_edge(&item_node, &small_cdn) || !has_edge(&item_node, &large_cdn)
+        || !has_edge(&small_cdn, &small_texture) || !has_edge(&large_cdn, &large_texture) {
+        return false;
     }
-    for edge in graph.edges.iter().filter(|edge| texture_ids.contains(&edge.to)) {
-        if !cdn_ids.contains(&edge.from) { return false; }
+
+    let small_resource = resource_node_id(TEXTURE, small.texture_rid);
+    let large_resource = resource_node_id(TEXTURE, large.texture_rid);
+    let resource_ids: BTreeSet<String> = [small_resource.clone(), large_resource.clone()].into_iter().collect();
+    if resource_ids.len() != 2
+        || !has_edge(&small_texture, &small_resource)
+        || !has_edge(&large_texture, &large_resource) {
+        return false;
     }
-    let resource_ids: BTreeSet<String> = [small.texture_rid, large.texture_rid]
-        .into_iter().map(|rid| resource_node_id(TEXTURE, rid)).collect();
-    for edge in graph.edges.iter().filter(|edge| resource_ids.contains(&edge.to)) {
-        if !texture_ids.contains(&edge.from) { return false; }
+    let small_chunk = format!("chunk:{}", small.chunk_name);
+    let large_chunk = format!("chunk:{}", large.chunk_name);
+    let chunk_ids: BTreeSet<String> = [small_chunk.clone(), large_chunk.clone()].into_iter().collect();
+    if chunk_ids.len() != 2
+        || !has_edge(&small_resource, &small_chunk)
+        || !has_edge(&large_resource, &large_chunk) {
+        return false;
     }
-    let chunk_ids: BTreeSet<String> = [small.chunk_name.as_str(), large.chunk_name.as_str()]
-        .iter().map(|guid| format!("chunk:{guid}")).collect();
-    for edge in graph.edges.iter().filter(|edge| chunk_ids.contains(&edge.to)) {
-        if !resource_ids.contains(&edge.from) { return false; }
+
+    // Refuse to rebuild shared assets: another item or asset referencing any
+    // member of the thumbnail chain must keep the original source dependency.
+    for edge in &graph.edges {
+        if cdn_ids.contains(&edge.to) && edge.from != item_node { return false; }
+        if texture_ids.contains(&edge.to) && !cdn_ids.contains(&edge.from) { return false; }
+        if resource_ids.contains(&edge.to) && !texture_ids.contains(&edge.from) { return false; }
+        if chunk_ids.contains(&edge.to) && !resource_ids.contains(&edge.from) { return false; }
     }
     true
 }
