@@ -365,6 +365,33 @@ fn is_index_cache(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("bin"))
 }
 
+fn resolve_index_input(input: PathBuf) -> Result<(PathBuf, Option<(GlobalAssetIndex, Vec<String>)>), Box<dyn Error>> {
+    if is_index_cache(&input) {
+        let (data_root, index, unread) = load_index_cache(&input)?;
+        println!("Loaded cached asset index: {}", input.display());
+        Ok((data_root, Some((index, unread))))
+    } else {
+        Ok((input, None))
+    }
+}
+
+fn get_or_build_index(
+    cached: Option<(GlobalAssetIndex, Vec<String>)>,
+    source: &Source<'_>,
+    folder: &Folder,
+    label: &str,
+) -> Result<(GlobalAssetIndex, Vec<String>), Box<dyn Error>> {
+    if let Some(cached) = cached {
+        println!("Using cached {label} asset index.");
+        Ok(cached)
+    } else {
+        println!("Indexing {label} installation...");
+        let mut unread = Vec::new();
+        let index = build_global_index(source, folder, &mut unread)?;
+        Ok((index, unread))
+    }
+}
+
 fn run_index(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if args.len() != 3 {
         return Err("Usage: reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>".into());
@@ -2074,8 +2101,8 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         );
     }
 
-    let source_root = PathBuf::from(&args[0]);
-    let reskate_root = PathBuf::from(&args[1]);
+    let (source_root, source_cached) = resolve_index_input(PathBuf::from(&args[0]))?;
+    let (reskate_root, reskate_cached) = resolve_index_input(PathBuf::from(&args[1]))?;
     let oodle_path = PathBuf::from(&args[2]);
     let output_dir = PathBuf::from(&args[3]);
     fs::create_dir_all(&output_dir)?;
@@ -2095,13 +2122,8 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         oodle: Some(&oodle),
     };
 
-    println!("Scanning source installation...");
-    let mut source_unread = Vec::new();
-    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
-
-    println!("\nScanning ReSkate installation...");
-    let mut reskate_unread = Vec::new();
-    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+    let (source_index, source_unread) = get_or_build_index(source_cached, &source, &source_folder, "source")?;
+    let (reskate_index, reskate_unread) = get_or_build_index(reskate_cached, &reskate, &reskate_folder, "ReSkate")?;
 
     // Only compare complete EBX asset paths. Basenames, GUID similarity, and content
     // are intentionally not used to discover candidates.
@@ -3464,8 +3486,8 @@ fn run_trace_guid(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if args.len() != 6 {
         return Err("Usage: reskate-backporter trace-guid <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <GUID> <generated .fbproject>".into());
     }
-    let source_root = PathBuf::from(&args[0]);
-    let reskate_root = PathBuf::from(&args[1]);
+    let (source_root, source_cached) = resolve_index_input(PathBuf::from(&args[0]))?;
+    let (reskate_root, reskate_cached) = resolve_index_input(PathBuf::from(&args[1]))?;
     let oodle_path = PathBuf::from(&args[2]);
     let output_dir = PathBuf::from(&args[3]);
     let guid_input = args[4].to_string_lossy().into_owned();
@@ -3484,12 +3506,8 @@ fn run_trace_guid(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let source = Source { folder: &source_folder, base: Some(&source_folder), oodle: Some(&oodle) };
     let reskate = Source { folder: &reskate_folder, base: Some(&reskate_folder), oodle: Some(&oodle) };
 
-    println!("Indexing source installation...");
-    let mut source_unread = Vec::new();
-    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
-    println!("Indexing ReSkate installation...");
-    let mut reskate_unread = Vec::new();
-    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+    let (source_index, _source_unread) = get_or_build_index(source_cached, &source, &source_folder, "source")?;
+    let (reskate_index, _reskate_unread) = get_or_build_index(reskate_cached, &reskate, &reskate_folder, "ReSkate")?;
 
     trace_guid_in_installation("Source", &source, &source_index, &canonical, &mut report)?;
     trace_guid_in_installation("ReSkate", &reskate, &reskate_index, &canonical, &mut report)?;
@@ -3540,8 +3558,8 @@ fn run_bundle_ref_inspection(args: Vec<std::ffi::OsString>) -> Result<(), Box<dy
     if args.len() != 4 {
         return Err("Usage: reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>".into());
     }
-    let source_root = PathBuf::from(&args[0]);
-    let reskate_root = PathBuf::from(&args[1]);
+    let (source_root, source_cached) = resolve_index_input(PathBuf::from(&args[0]))?;
+    let (reskate_root, reskate_cached) = resolve_index_input(PathBuf::from(&args[1]))?;
     let oodle_path = PathBuf::from(&args[2]);
     let output_dir = PathBuf::from(&args[3]);
     fs::create_dir_all(&output_dir)?;
@@ -3552,12 +3570,8 @@ fn run_bundle_ref_inspection(args: Vec<std::ffi::OsString>) -> Result<(), Box<dy
     let source = Source { folder: &source_folder, base: Some(&source_folder), oodle: Some(&oodle) };
     let reskate = Source { folder: &reskate_folder, base: Some(&reskate_folder), oodle: Some(&oodle) };
 
-    println!("Indexing source installation...");
-    let mut source_unread = Vec::new();
-    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
-    println!("Indexing ReSkate installation...");
-    let mut reskate_unread = Vec::new();
-    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+    let (source_index, _source_unread) = get_or_build_index(source_cached, &source, &source_folder, "source")?;
+    let (reskate_index, _reskate_unread) = get_or_build_index(reskate_cached, &reskate, &reskate_folder, "ReSkate")?;
 
     write_bundle_ref_table_inspection("source", &source, &source_index, &output_dir)?;
     write_bundle_ref_table_inspection("reskate", &reskate, &reskate_index, &output_dir)?;
@@ -3983,8 +3997,8 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         );
     }
 
-    let source_root = PathBuf::from(&args[0]);
-    let reskate_root = PathBuf::from(&args[1]);
+    let (source_root, source_cached) = resolve_index_input(PathBuf::from(&args[0]))?;
+    let (reskate_root, reskate_cached) = resolve_index_input(PathBuf::from(&args[1]))?;
     let oodle_path = PathBuf::from(&args[2]);
     let output_dir = PathBuf::from(&args[3]);
     let source_item = args[4].to_string_lossy().into_owned();
@@ -3997,12 +4011,8 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let source = Source { folder: &source_folder, base: Some(&source_folder), oodle: Some(&oodle) };
     let reskate = Source { folder: &reskate_folder, base: Some(&reskate_folder), oodle: Some(&oodle) };
 
-    println!("Indexing source installation...");
-    let mut source_unread = Vec::new();
-    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
-    println!("Indexing ReSkate installation...");
-    let mut reskate_unread = Vec::new();
-    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+    let (source_index, source_unread) = get_or_build_index(source_cached, &source, &source_folder, "source")?;
+    let (reskate_index, reskate_unread) = get_or_build_index(reskate_cached, &reskate, &reskate_folder, "ReSkate")?;
 
     let source_found = load_target_candidates(&source, &source_index, &source_item)?;
     if source_found.len() != 1 {
