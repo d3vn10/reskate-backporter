@@ -3735,6 +3735,12 @@ fn build_bundle_ref_table_project_asset(
     )?;
     let rid = source_location.entry.resource_id
         .ok_or("Source bundle-reference table has no resource ID")?;
+    if let Some(existing) = reskate_index.by_resource_id.get(&rid) {
+        return Err(format!(
+            "ReSkate has no named BundleRefTableResource, but source table resource ID {rid:#018x} is already used by {} asset row(s); refusing to overwrite an unrelated resource.",
+            existing.len()
+        ).into());
+    }
     // The copied table is installed with this backport's donor-scoped
     // registrations. Its source-game bundle name is not necessarily present
     // in ReSkate and must not leak into the FBPROJECT bundle hash list.
@@ -5238,6 +5244,19 @@ fn validate_project_dependencies(
                         return Err(format!(
                             "Project resource ID {:#018x} is used with both types {previous:#010x} and {:#010x}.",
                             asset.res_rid, asset.res_type,
+                        ).into());
+                    }
+                }
+                if let Some(existing) = reskate_index.by_resource_id.get(&asset.res_rid) {
+                    if let Some(conflict) = existing.iter()
+                        .find(|row| row.entry.resource_type.is_some_and(|kind| kind != asset.res_type)) {
+                        return Err(format!(
+                            "Project resource {} ({:#018x}, type {:#010x}) collides with ReSkate's resource {} (type {:#010x}).",
+                            asset.name,
+                            asset.res_rid,
+                            asset.res_type,
+                            conflict.entry.name,
+                            conflict.entry.resource_type.unwrap_or_default(),
                         ).into());
                     }
                 }
