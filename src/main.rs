@@ -5009,9 +5009,9 @@ fn update_section_measures(
         key: section.key,
         slot: section.record.get(0x1c).copied().unwrap_or(0),
         positions,
-        normals: normals.clone(),
-        tangents: tangents.clone(),
-        uv: uv.clone(),
+        normals: normals.to_vec(),
+        tangents: tangents.to_vec(),
+        uv: uv.to_vec(),
         triangles,
     };
     let measures = frostbite_formats::rigid::measure(&part)?;
