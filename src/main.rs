@@ -4357,6 +4357,7 @@ fn donor_texture_imports(
 ) -> Result<BTreeMap<String, ImportReference>, Box<dyn Error>> {
     let donor_bundle_index = reskate.ebx_index(donor.toc, donor.bundle)?;
     let mut by_role = BTreeMap::new();
+    let mut ambiguous_roles = BTreeSet::new();
 
     for preset_node in donor_graph.nodes.iter()
         .filter(|node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset")) {
@@ -4390,11 +4391,15 @@ fn donor_texture_imports(
                 ).into());
             }
 
+            if ambiguous_roles.contains(&role) {
+                continue;
+            }
             if let Some(previous) = by_role.get(&role) {
                 if previous != import {
                     // Two donor textures with the same role but different import
                     // identities cannot safely share one replacement asset.
                     by_role.remove(&role);
+                    ambiguous_roles.insert(role);
                     continue;
                 }
             } else {
@@ -4413,7 +4418,6 @@ fn rewire_presets_to_donor_textures(
     source_index: &GlobalAssetIndex,
     source_graph: &DependencyGraph,
     reskate: &Source<'_>,
-    reskate_index: &GlobalAssetIndex,
     donor_graph: &DependencyGraph,
     donor: &CostumeDonor<'_>,
     assets: &mut [ProjectAsset],
@@ -4730,7 +4734,6 @@ fn apply_costume_donor_pipeline(
             source_index,
             source_graph,
             reskate,
-            reskate_index,
             donor_graph,
             &reskate_donor,
             &mut assets,
