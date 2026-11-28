@@ -3190,6 +3190,166 @@ fn write_bundle_ref_table_inspection(
     Ok(())
 }
 
+
+fn guid_byte_orders(text: &str) -> Result<([u8; 16], [u8; 16]), Box<dyn Error>> {
+    let compact = text.replace('-', "");
+    if compact.len() != 32 { return Err("GUID must contain 32 hexadecimal digits.".into()); }
+    let mut canonical = [0u8; 16];
+    for (index, byte) in canonical.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&compact[index * 2..index * 2 + 2], 16)?;
+    }
+    let mut reversed_fields = canonical;
+    reversed_fields[..4].reverse();
+    reversed_fields[4..6].reverse();
+    reversed_fields[6..8].reverse();
+    Ok((canonical, reversed_fields))
+}
+
+fn find_byte_sequence(data: &[u8], needle: &[u8]) -> Vec<usize> {
+    if needle.is_empty() || needle.len() > data.len() { return Vec::new(); }
+    data.windows(needle.len()).enumerate()
+        .filter_map(|(offset, window)| (window == needle).then_some(offset))
+        .collect()
+}
+
+fn trace_guid_in_installation(
+    label: &str,
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+    guid: &[u8; 16],
+    report: &mut String,
+) -> Result<(), Box<dyn Error>> {
+    let text_guid = guid_text(guid);
+    let _ = writeln!(report, "\n[{label} installation]");
+    let mut found = false;
+
+    if let Some(path) = index.guid_names.get(guid) {
+        let _ = writeln!(report, "EBX file GUID resolves to asset: {path}");
+        found = true;
+    }
+
+    let chunk_key = hex(guid).to_ascii_lowercase();
+    if let Some(locations) = index.by_chunk_guid.get(&chunk_key) {
+        let _ = writeln!(report, "Chunk GUID found in {} manifest/TOC location(s):", locations.len());
+        for location in locations {
+            let _ = writeln!(report, "  TOC={} Bundle={} Name={} EntryIndex={}",
+                location.entry.toc, location.entry.bundle, location.entry.name, location.entry.index);
+        }
+        found = true;
+    }
+
+    let little = u64::from_le_bytes(guid[..8].try_into()?);
+    let little_tail = u64::from_le_bytes(guid[8..].try_into()?);
+    let big = u64::from_be_bytes(guid[..8].try_into()?);
+    let big_tail = u64::from_be_bytes(guid[8..].try_into()?);
+    let _ = writeln!(report, "64-bit interpretations: LE[0..8]={little:#018x}, LE[8..16]={little_tail:#018x}, BE[0..8]={big:#018x}, BE[8..16]={big_tail:#018x}");
+
+    let bundles: BTreeSet<String> = index.by_name.values().flatten()
+        .chain(index.by_resource_id.values().flatten())
+        .chain(index.by_chunk_guid.values().flatten())
+        .map(|location| location.entry.bundle.clone())
+        .collect();
+    let matching_bundles: Vec<_> = bundles.iter()
+        .filter_map(|bundle| {
+            let hash = bundle_hash(bundle);
+            (hash == little || hash == little_tail || hash == big || hash == big_tail)
+                .then_some((bundle, hash))
+        }).collect();
+    if matching_bundles.is_empty() {
+        let _ = writeln!(report, "No indexed bundle name hashes to any 64-bit half of this GUID.");
+    } else {
+        for (bundle, hash) in matching_bundles {
+            let _ = writeln!(report, "BUNDLE HASH MATCH: {bundle} -> {hash:#018x}");
+            found = true;
+        }
+    }
+
+    if !found {
+        let _ = writeln!(report, "No match in EBX file GUID names, chunk GUID index, or bundle-name hashes.");
+    }
+    let _ = writeln!(report, "Target GUID: {text_guid}");
+    let _ = writeln!(report, "Indexed EBX documents: {}", index.indexed_documents);
+    let _ = writeln!(report, "Unreadable EBX documents: {}", index.unreadable_documents);
+    let _ = source;
+    Ok(())
+}
+
+fn run_trace_guid(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+    if args.len() != 6 {
+        return Err("Usage: reskate-backporter trace-guid <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <GUID> <generated .fbproject>".into());
+    }
+    let source_root = PathBuf::from(&args[0]);
+    let reskate_root = PathBuf::from(&args[1]);
+    let oodle_path = PathBuf::from(&args[2]);
+    let output_dir = PathBuf::from(&args[3]);
+    let guid_input = args[4].to_string_lossy().into_owned();
+    let project_path = PathBuf::from(&args[5]);
+    fs::create_dir_all(&output_dir)?;
+
+    let (canonical, alternate) = guid_byte_orders(&guid_input)?;
+    let mut report = String::new();
+    let _ = writeln!(report, "GUID trace: {guid_input}");
+    let _ = writeln!(report, "Canonical bytes: {}", hex(&canonical));
+    let _ = writeln!(report, "FB GUID field byte order: {}", hex(&alternate));
+
+    let source_folder = Folder::open(&source_root)?;
+    let reskate_folder = Folder::open(&reskate_root)?;
+    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
+    let source = Source { folder: &source_folder, base: Some(&source_folder), oodle: Some(&oodle) };
+    let reskate = Source { folder: &reskate_folder, base: Some(&reskate_folder), oodle: Some(&oodle) };
+
+    println!("Indexing source installation...");
+    let mut source_unread = Vec::new();
+    let source_index = build_global_index(&source, &source_folder, &mut source_unread)?;
+    println!("Indexing ReSkate installation...");
+    let mut reskate_unread = Vec::new();
+    let reskate_index = build_global_index(&reskate, &reskate_folder, &mut reskate_unread)?;
+
+    trace_guid_in_installation("Source", &source, &source_index, &canonical, &mut report)?;
+    trace_guid_in_installation("ReSkate", &reskate, &reskate_index, &canonical, &mut report)?;
+
+    let project_data = fs::read(&project_path)?;
+    let mut project_matches = find_byte_sequence(&project_data, &canonical);
+    project_matches.extend(find_byte_sequence(&project_data, &alternate));
+    project_matches.sort_unstable();
+    project_matches.dedup();
+    let _ = writeln!(report, "\n[Generated FBPROJECT]");
+    let _ = writeln!(report, "Path: {}", project_path.display());
+    let _ = writeln!(report, "Bytes: {}", project_data.len());
+    if project_matches.is_empty() {
+        let _ = writeln!(report, "GUID byte sequence does not occur in the project file.");
+    } else {
+        for offset in project_matches {
+            let start = offset.saturating_sub(48);
+            let end = (offset + 16 + 48).min(project_data.len());
+            let _ = writeln!(report, "GUID bytes at file offset {offset:#x}; context [{start:#x}..{end:#x}]: {}",
+                project_data[start..end].iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" "));
+        }
+    }
+
+    for filename in ["source_graph.json", "donor_graph.json", "source_graph.dot", "donor_graph.dot"] {
+        let path = output_dir.join(filename);
+        if !path.exists() { continue; }
+        let contents = fs::read_to_string(&path)?;
+        if contents.to_ascii_lowercase().contains(&guid_input.replace('-', "").to_ascii_lowercase())
+            || contents.to_ascii_lowercase().contains(&guid_input.to_ascii_lowercase()) {
+            let _ = writeln!(report, "\n[{}] contains target GUID text", path.display());
+            for (line_number, line) in contents.lines().enumerate().filter(|(_, line)| {
+                let lower = line.to_ascii_lowercase();
+                lower.contains(&guid_input.to_ascii_lowercase())
+                    || lower.contains(&guid_input.replace('-', "").to_ascii_lowercase())
+            }) {
+                let _ = writeln!(report, "  line {}: {}", line_number + 1, line);
+            }
+        }
+    }
+
+    let output_path = output_dir.join("guid_trace.txt");
+    fs::write(&output_path, report)?;
+    println!("Wrote {}", output_path.display());
+    Ok(())
+}
+
 fn run_bundle_ref_inspection(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if args.len() != 4 {
         return Err("Usage: reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>".into());
@@ -3794,6 +3954,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>");
+        eprintln!("       reskate-backporter trace-guid <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <GUID> <generated .fbproject>");
         std::process::exit(2);
     };
     if first_arg == "discover" {
@@ -3807,6 +3968,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if first_arg == "inspect-external-refs" {
         return run_inspect_external_refs(args.collect());
+    }
+    if first_arg == "trace-guid" {
+        return run_trace_guid(args.collect());
     }
     let data_root = first_arg;
     let Some(oodle_path) = args.next() else {
