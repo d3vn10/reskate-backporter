@@ -5969,58 +5969,6 @@ fn retarget_project_mesh_assets(
     Ok((true, report))
 }
 
-fn donor_thumbnail_inputs_available(
-    reskate: &Source<'_>,
-    donor: &CostumeDonor<'_>,
-    donor_item: &Document,
-) -> Result<bool, Box<dyn Error>> {
-    let index = reskate.ebx_index(donor.toc, donor.bundle)?;
-    for field in ["Thumbnail", "ThumbnailLarge"] {
-        let slot = match external_import_slot(donor_item, field, "ReSkate donor item") {
-            Ok(slot) => slot,
-            Err(_) => return Ok(false),
-        };
-        let Some(cdn_entry) = index.get(&donor_item.imports[slot].file_guid) else {
-            return Ok(false);
-        };
-        let cdn = reskate.read_ebx(cdn_entry)?;
-        if cdn.root_type != "DingoCdnTexture" {
-            return Ok(false);
-        }
-        let texture_slot = match external_import_slot(&cdn, "Ref", &cdn_entry.name) {
-            Ok(slot) => slot,
-            Err(_) => return Ok(false),
-        };
-        let Some(texture_entry) = index.get(&cdn.imports[texture_slot].file_guid) else {
-            return Ok(false);
-        };
-        let texture_document = reskate.read_ebx(texture_entry)?;
-        let Some(rid) = texture_document.instances.first()
-            .and_then(|instance| instance.object.as_ref())
-            .and_then(|object| object.field("Resource"))
-            .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
-        else {
-            return Ok(false);
-        };
-        let resource = match reskate.resource(donor.toc, donor.bundle, rid) {
-            Ok(resource) if resource.rtype == TEXTURE => resource,
-            _ => return Ok(false),
-        };
-        let header = match texture::read(&resource.bytes) {
-            Ok(header) => header,
-            Err(_) => return Ok(false),
-        };
-        if !matches!(header.format, 66 | 67)
-            || header.slices != 1
-            || header.depth != 1
-            || header.mip_count != 1
-            || header.first_mip != 0 {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn apply_item_asset_pipeline(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
