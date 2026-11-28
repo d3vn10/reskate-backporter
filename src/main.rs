@@ -5118,10 +5118,10 @@ fn refresh_project_asset_links(
             1 => {
                 let document = ebx::read(&asset.data)?;
                 for import in &document.imports {
-                    let name = ebx_names.get(&import.file_guid)
-                        .or_else(|| reskate_index.guid_names.get(&import.file_guid));
-                    if let Some(name) = name {
+                    if let Some(name) = ebx_names.get(&import.file_guid) {
                         links.insert(name.clone());
+                    } else if let Some(name) = reskate_index.guid_names.get(&import.file_guid) {
+                        links.insert(name.to_owned());
                     }
                 }
                 for rid in collect_resource_ids(&document) {
@@ -5368,7 +5368,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &donor_superbundle,
     )?;
     let costume_name = costume_asset_name(&source_found[0].document, &source_item)?;
-    let (project_assets, costume_pipeline_report) = apply_costume_donor_pipeline(
+    let (mut project_assets, costume_pipeline_report) = apply_costume_donor_pipeline(
         &source,
         &source_index,
         &source_found[0],
@@ -5381,7 +5381,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &costume_name,
         &oodle,
     )?;
-    refresh_project_asset_links(&mut project_assets.clone(), &reskate_index)?;
+    refresh_project_asset_links(&mut project_assets, &reskate_index)?;
     validate_project_dependencies(&project_assets, &reskate, &reskate_index)?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
     fs::write(output_dir.join("costume_pipeline_report.txt"), costume_pipeline_report)?;
