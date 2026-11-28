@@ -963,8 +963,11 @@ name = "reskate-backporter"
 version = "0.1.0"
 dependencies = [
  "frostbite-formats",
+ "half",
+ "primase-animation",
  "primase-core",
  "primase-foundations",
+ "primase-frostbite",
  "primase-reskate",
  "primase-texcodec",
  "serde",
