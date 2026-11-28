@@ -5221,7 +5221,7 @@ fn retarget_project_mesh_assets(
                 topology: Topology::Triangles,
                 streams,
                 indices: Some(decoded.indices),
-                material: Some(section.name.clone()),
+                material: None,
             };
             let mut palette = Vec::with_capacity(section.bones.len());
             for &bone in &section.bones {
