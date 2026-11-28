@@ -3270,14 +3270,14 @@ fn trace_guid_in_installation(
         .filter_map(|bundle| {
             let hash = bundle_hash(bundle);
             hash_candidates.iter()
-                .find(|(_, candidate, _)| *candidate == hash)
-                .map(|(_, _, label)| (bundle, hash, *label))
+                .find(|(_, candidate)| *candidate == hash)
+                .map(|(label, _)| (bundle, hash, *label))
         }).collect();
     if matching_bundles.is_empty() {
         let _ = writeln!(report, "No indexed bundle name hashes to any 64-bit half of this GUID.");
     } else {
-        for (bundle, hash) in matching_bundles {
-            let _ = writeln!(report, "BUNDLE HASH MATCH: {bundle} -> {hash:#018x}");
+        for (bundle, hash, label) in matching_bundles {
+            let _ = writeln!(report, "BUNDLE HASH MATCH: {bundle} -> {hash:#010x} ({label})");
             found = true;
         }
     }
