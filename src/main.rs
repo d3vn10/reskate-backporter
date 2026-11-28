@@ -5514,9 +5514,9 @@ fn remap_section_mask(
     Ok(output)
 }
 
-/// Retarget the source cosmetic's MeshSet from its source render skeleton onto ReSkate's render skeleton.
-/// The vertex positions, tangent frames, blend indices, section palettes, LOD bone maps, bone bounds and
-/// shape-target chunks are all kept in the FBPROJECT's original asset graph; only their skin data is rewritten.
+/// Retarget the source item's MeshSet from its source render skeleton onto ReSkate's render skeleton.
+/// The MeshSet and geometry chunks stay as direct FBPROJECT assets; body-shape targets are neutralized separately
+/// after a successful retarget.
 fn retarget_project_mesh_assets(
     assets: &mut [ProjectAsset],
     source: &Source<'_>,
@@ -5946,6 +5946,203 @@ fn retarget_project_mesh_assets(
     Ok((true, report))
 }
 
+#[derive(Clone)]
+struct ShapeTargetSpan {
+    lod: usize,
+    section: usize,
+    vertices: usize,
+    span: std::ops::Range<usize>,
+}
+
+fn shape_word(bytes: &[u8], offset: usize) -> Result<usize, Box<dyn Error>> {
+    let raw: [u8; 4] = bytes.get(offset..offset + 4)
+        .ok_or_else(|| format!("Shape-target chunk ends before byte {offset}."))?
+        .try_into()?;
+    Ok(usize::try_from(u32::from_le_bytes(raw))?)
+}
+
+fn parse_shape_target_spans(chunk: &[u8]) -> Result<Option<Vec<ShapeTargetSpan>>, Box<dyn Error>> {
+    const MAGIC: [u8; 4] = [1, 0, 6, 8];
+    const DECLARATION: [u8; 8] = [0x01, 0x03, 0x00, 0x00, 0x34, 0x0d, 0x00, 0x01];
+    const TARGETS: usize = 6;
+    const RECORD_SIZE: usize = 20;
+
+    if chunk.len() < 4 || u32::from_le_bytes(chunk[..4].try_into()?) != 7 {
+        return Ok(None);
+    }
+    let block_offset = shape_word(chunk, 20)?;
+    let block_size = shape_word(chunk, 24)?;
+    let block_end = block_offset.checked_add(block_size)
+        .ok_or("Shape-target block offset overflow")?;
+    let block = chunk.get(block_offset..block_end)
+        .ok_or_else(|| format!("Shape-target block {block_offset}+{block_size} exceeds the {}-byte chunk.", chunk.len()))?;
+    if block.get(..4) != Some(&MAGIC) {
+        return Err(format!("Shape-target block has an unexpected magic: {:02x?}.", block.get(..4)).into());
+    }
+    let section_count = usize::from(*block.get(5).ok_or("Shape-target block is truncated before its section count")?);
+    let table_offset = shape_word(block, 8)?;
+    let declaration_offset = shape_word(block, 12)?;
+    let expected_declaration = table_offset.checked_add(section_count.checked_mul(RECORD_SIZE)
+        .ok_or("Shape-target section table size overflow")?)
+        .ok_or("Shape-target declaration offset overflow")?;
+    if table_offset != 48 || declaration_offset != expected_declaration
+        || block.get(declaration_offset..declaration_offset + DECLARATION.len()) != Some(&DECLARATION) {
+        return Err(format!(
+            "Shape-target block has an unsupported section table/declaration layout (table {table_offset}, declaration {declaration_offset}, sections {section_count})."
+        ).into());
+    }
+
+    let mut spans = Vec::with_capacity(section_count);
+    for index in 0..section_count {
+        let record = table_offset + index * RECORD_SIZE;
+        let identity = shape_word(block, record)?;
+        let vertices = shape_word(block, record + 4)?;
+        let start = shape_word(block, record + 8)?;
+        let end = shape_word(block, record + 12)?;
+        let mapped_vertices = shape_word(block, record + 16)?;
+        let expected_size = vertices.checked_mul(TARGETS * 16)
+            .ok_or("Shape-target vertex span size overflow")?;
+        if mapped_vertices != vertices || end.checked_sub(start) != Some(expected_size) || end > block_size {
+            return Err(format!(
+                "Shape-target section {index} has invalid vertex/span metadata ({vertices} vertices, {start}..{end}, mapped {mapped_vertices}, block {block_size})."
+            ).into());
+        }
+        let span_start = block_offset.checked_add(start).ok_or("Shape-target span offset overflow")?;
+        let span_end = block_offset.checked_add(end).ok_or("Shape-target span end overflow")?;
+        spans.push(ShapeTargetSpan {
+            lod: (identity >> 8) & 0xff,
+            section: identity >> 16,
+            vertices,
+            span: span_start..span_end,
+        });
+    }
+    Ok(Some(spans))
+}
+
+fn read_shape_stream(
+    chunk: &[u8],
+    section: &meshset::Section,
+    usage: u8,
+    expected_size: usize,
+    expected_format: Option<u8>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let element = section.decl.element(usage)
+        .ok_or_else(|| format!("{} has no vertex stream for shape-target usage {usage}.", section.name))?;
+    let size = meshset::format::size(element.format)
+        .ok_or_else(|| format!("{} has unknown vertex format {} for shape-target usage {usage}.", section.name, element.format))?;
+    if size != expected_size || expected_format.is_some_and(|format| element.format != format) || element.offset != 0 {
+        return Err(format!(
+            "{} shape-target usage {usage} must be a standalone {expected_size}-byte element (format {}), found format {} at offset {}.",
+            section.name,
+            expected_format.map_or_else(|| "any".to_owned(), |format| format.to_string()),
+            element.format,
+            element.offset,
+        ).into());
+    }
+
+    let stream = usize::from(element.stream);
+    let stride = usize::from(*section.decl.strides.get(stream)
+        .ok_or_else(|| format!("{} shape-target usage {usage} names missing stream {stream}.", section.name))?);
+    if stride != expected_size {
+        return Err(format!(
+            "{} shape-target usage {usage} shares a {stride}-byte vertex stream; expected its own {expected_size}-byte stream.",
+            section.name,
+        ).into());
+    }
+    let vertices = usize::try_from(section.vertices)?;
+    let preceding_streams: usize = section.decl.strides[..stream]
+        .iter().map(|value| usize::from(*value)).sum();
+    let start = usize::try_from(section.vertex_offset)?
+        .checked_add(preceding_streams.checked_mul(vertices).ok_or("Shape-target stream offset overflow")?)
+        .ok_or("Shape-target stream start overflow")?;
+    let size = expected_size.checked_mul(vertices).ok_or("Shape-target stream size overflow")?;
+    let end = start.checked_add(size).ok_or("Shape-target stream end overflow")?;
+    Ok(chunk.get(start..end)
+        .ok_or_else(|| format!("{} shape-target usage {usage} exceeds its geometry chunk.", section.name))?
+        .to_vec())
+}
+
+/// Replace the six body-shape targets with the retargeted MeshSet's own positions and tangent frames.
+/// This edits FBPROJECT chunk payloads directly, without constructing an intermediate costume FBMOD.
+fn neutralise_project_shape_targets(
+    assets: &mut [ProjectAsset],
+) -> Result<Vec<(String, usize)>, Box<dyn Error>> {
+    const TARGET_COUNT: usize = 6;
+    let meshsets: Vec<&ProjectAsset> = assets.iter()
+        .filter(|asset| asset.kind == 2 && asset.res_type == MESHSET)
+        .collect();
+    if meshsets.len() != 1 {
+        return Err(format!(
+            "Shape-target neutralization requires exactly one imported MeshSet, found {}.",
+            meshsets.len()
+        ).into());
+    }
+    let mesh = read_project_meshset(meshsets[0])?;
+
+    let mut lod_chunks = Vec::with_capacity(mesh.lods.len());
+    for (lod_index, lod) in mesh.lods.iter().enumerate() {
+        let name = guid_text(&lod.chunk);
+        let chunk = assets.iter()
+            .find(|asset| asset.kind == 3 && asset.name.eq_ignore_ascii_case(&name))
+            .ok_or_else(|| format!("Retargeted MeshSet LOD {lod_index} chunk {name} is not in the FBPROJECT."))?;
+        lod_chunks.push(chunk.data.clone());
+    }
+
+    let mut report = Vec::new();
+    for asset in assets.iter_mut().filter(|asset| asset.kind == 3) {
+        let Some(spans) = parse_shape_target_spans(&asset.data)? else { continue };
+        let mut updated = asset.data.clone();
+        for target in &spans {
+            let section = mesh.lods.get(target.lod)
+                .and_then(|lod| lod.sections.get(target.section))
+                .ok_or_else(|| format!(
+                    "{} targets missing MeshSet LOD {} section {}.",
+                    asset.name, target.lod, target.section,
+                ))?;
+            if usize::try_from(section.vertices)? != target.vertices {
+                return Err(format!(
+                    "{} targets LOD {} section {} with {} vertices, but the retargeted section has {}.",
+                    asset.name, target.lod, target.section, target.vertices, section.vertices,
+                ).into());
+            }
+            let geometry = lod_chunks.get(target.lod)
+                .ok_or_else(|| format!("MeshSet LOD {} has no geometry chunk.", target.lod))?;
+            let positions = read_shape_stream(
+                geometry,
+                section,
+                meshset::usage::POSITION,
+                12,
+                Some(meshset::format::FLOAT3),
+            )?;
+            let tangent_frames = read_shape_stream(
+                geometry,
+                section,
+                meshset::usage::TANGENT_SPACE,
+                4,
+                None,
+            )?;
+            let mut neutral = Vec::with_capacity(target.span.len());
+            for _ in 0..TARGET_COUNT {
+                neutral.extend_from_slice(&positions);
+            }
+            for _ in 0..TARGET_COUNT {
+                neutral.extend_from_slice(&tangent_frames);
+            }
+            if neutral.len() != target.span.len() {
+                return Err(format!(
+                    "{} LOD {} section {} target span has {} bytes, regenerated {}.",
+                    asset.name, target.lod, target.section,
+                    target.span.len(), neutral.len(),
+                ).into());
+            }
+            updated[target.span.clone()].copy_from_slice(&neutral);
+        }
+        asset.data = updated;
+        report.push((asset.name.clone(), spans.len()));
+    }
+    Ok(report)
+}
+
 fn apply_item_asset_pipeline(
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
@@ -5968,6 +6165,11 @@ fn apply_item_asset_pipeline(
         reskate,
         reskate_index,
     )?;
+    let neutralised_shapes = if mesh_retargeted {
+        neutralise_project_shape_targets(&mut assets)?
+    } else {
+        Vec::new()
+    };
 
     let thumbnails_rebuilt = rebuild_project_thumbnails(
         source_found,
@@ -6011,6 +6213,10 @@ fn apply_item_asset_pipeline(
     let _ = writeln!(report, "Cosmetic identity: {cosmetic_name}");
     let _ = writeln!(report, "Mesh handling:");
     let _ = writeln!(report, "{mesh_retarget_report}");
+    let _ = writeln!(report, "Body-shape target chunks neutralized: {}", neutralised_shapes.len());
+    for (name, sections) in &neutralised_shapes {
+        let _ = writeln!(report, "  {name}: {sections} section(s)");
+    }
     let _ = writeln!(report, "Appearance presets repaired: {}", repaired_presets.len());
     for (name, count) in &repaired_presets {
         let _ = writeln!(report, "  {name}: {count} invalid type-info pointer slot(s) removed");
