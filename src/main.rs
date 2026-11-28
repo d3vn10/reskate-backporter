@@ -4705,7 +4705,15 @@ fn donor_thumbnail_inputs_available(
             Ok(resource) if resource.rtype == TEXTURE => resource,
             _ => return Ok(false),
         };
-        if texture::read(&resource.bytes).is_err() {
+        let header = match texture::read(&resource.bytes) {
+            Ok(header) => header,
+            Err(_) => return Ok(false),
+        };
+        if !matches!(header.format, 66 | 67)
+            || header.slices != 1
+            || header.depth != 1
+            || header.mip_count != 1
+            || header.first_mip != 0 {
             return Ok(false);
         }
     }
