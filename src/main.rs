@@ -4902,7 +4902,7 @@ fn encode_retargeted_skin(
         Some(Stream::F32x4(values)) => values.clone(),
         other => return Err(format!("{} retarget produced unsupported blend weights: {other:?}.", section.name).into()),
     };
-    if primitive.streams.keys().any(|semantic| matches!(semantic, Semantic::Joints(1..) | Semantic::Weights(1..))) {
+    if primitive.streams.keys().any(|semantic| matches!(*semantic, Semantic::Joints(1..) | Semantic::Weights(1..))) {
         return Err(format!("{} retarget requires more than four influences per vertex; its stored declaration has one set.", section.name).into());
     }
     if joints.len() != weights.len() || joints.len() != usize::try_from(section.vertices)? {
@@ -4985,16 +4985,22 @@ fn update_section_measures(
     section: &mut meshset::Section,
     primitive: &Primitive,
 ) -> Result<(), Box<dyn Error>> {
-    let (Some(Stream::F32x2(uv)), Some(Stream::F32x3(normals)), Some(Stream::F32x4(tangents))) = (
-        primitive.streams.get(&Semantic::TexCoord(0)),
-        primitive.streams.get(&Semantic::Normal),
-        primitive.streams.get(&Semantic::Tangent(0)),
-    ) else {
+    let Some(Stream::F32x2(uv)) = primitive.streams.get(&Semantic::TexCoord(0)) else {
         return Ok(());
     };
     let positions = match primitive.streams.get(&Semantic::Position) {
         Some(Stream::F32x3(values)) => values.clone(),
         _ => return Err(format!("{} has no positions for its updated MeshSet measures.", section.name).into()),
+    };
+    // Surface area and UV density do not depend on the frame streams. Supply
+    // placeholders when a valid skinned section has no stored tangent frame.
+    let normals = match primitive.streams.get(&Semantic::Normal) {
+        Some(Stream::F32x3(values)) => values.to_vec(),
+        _ => vec![[0.0; 3]; positions.len()],
+    };
+    let tangents = match primitive.streams.get(&Semantic::Tangent(0)) {
+        Some(Stream::F32x4(values)) => values.to_vec(),
+        _ => vec![[0.0; 4]; positions.len()],
     };
     let indices = primitive.indices.as_ref()
         .ok_or_else(|| format!("{} has no indices for its updated MeshSet measures.", section.name))?;
@@ -5009,8 +5015,8 @@ fn update_section_measures(
         key: section.key,
         slot: section.record.get(0x1c).copied().unwrap_or(0),
         positions,
-        normals: normals.to_vec(),
-        tangents: tangents.to_vec(),
+        normals,
+        tangents,
         uv: uv.to_vec(),
         triangles,
     };
@@ -5393,8 +5399,12 @@ fn retarget_project_mesh_assets(
             bones.clone()
         } else {
             (0..target_skeleton.joints.len())
-                .map(|index| u16::try_from(index).map_err(|_| format!("Target render skeleton has more than 65535 bones.")))
-                .collect::<Result<_, _>>()?
+                .map(|index| {
+                    u16::try_from(index).map_err(|_| -> Box<dyn Error> {
+                        "Target render skeleton has more than 65535 bones.".into()
+                    })
+                })
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?
         };
         let bounds = bone_ids.iter().map(|bone| {
             let value = bone_bounds.get(&u32::from(*bone)).copied()
