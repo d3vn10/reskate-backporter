@@ -5333,6 +5333,14 @@ fn validate_project_dependencies(
                         guid_text(&asset.id),
                     ).into());
                 }
+                if let Some(existing_name) = reskate_index.guid_names.get(&asset.id) {
+                    if !existing_name.eq_ignore_ascii_case(&asset.name) {
+                        return Err(format!(
+                            "Project EBX {} reuses file GUID {} already assigned to ReSkate asset {}.",
+                            asset.name, guid_text(&asset.id), existing_name,
+                        ).into());
+                    }
+                }
                 if let Some(previous) = ebx_documents.insert(asset.id, document.clone()) {
                     if previous != document {
                         return Err(format!(
@@ -5352,16 +5360,23 @@ fn validate_project_dependencies(
                     }
                 }
                 if let Some(existing) = reskate_index.by_resource_id.get(&asset.res_rid) {
-                    if let Some(conflict) = existing.iter()
-                        .find(|row| row.entry.resource_type.is_some_and(|kind| kind != asset.res_type)) {
-                        return Err(format!(
-                            "Project resource {} ({:#018x}, type {:#010x}) collides with ReSkate's resource {} (type {:#010x}).",
-                            asset.name,
-                            asset.res_rid,
-                            asset.res_type,
-                            conflict.entry.name,
-                            conflict.entry.resource_type.unwrap_or_default(),
-                        ).into());
+                    for row in existing {
+                        if row.entry.resource_type.is_some_and(|kind| kind != asset.res_type) {
+                            return Err(format!(
+                                "Project resource {} ({:#018x}, type {:#010x}) collides with ReSkate's resource {} (type {:#010x}).",
+                                asset.name,
+                                asset.res_rid,
+                                asset.res_type,
+                                row.entry.name,
+                                row.entry.resource_type.unwrap_or_default(),
+                            ).into());
+                        }
+                        if !row.entry.name.eq_ignore_ascii_case(&asset.name) {
+                            return Err(format!(
+                                "Project resource {} reuses resource ID {:#018x} already assigned to ReSkate resource {}.",
+                                asset.name, asset.res_rid, row.entry.name,
+                            ).into());
+                        }
                     }
                 }
             }
