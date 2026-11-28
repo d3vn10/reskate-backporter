@@ -4385,10 +4385,9 @@ fn rewire_presets_to_donor_textures(
 ) -> Result<(BTreeMap<String, Replacement>, BTreeSet<String>, BTreeSet<String>), Box<dyn Error>> {
     let donor_imports = donor_texture_imports(reskate, reskate_index, donor_graph, donor)?;
     if donor_imports.is_empty() {
-        return Err(format!(
-            "The selected ReSkate donor {} has no readable appearance-preset texture imports in {}/{}.",
-            donor_graph.target, donor.toc, donor.bundle
-        ).into());
+        // Texture assets outside the donor bundle cannot be used as Primase
+        // donor templates. Leave source imports and dependencies untouched.
+        return Ok((BTreeMap::new(), BTreeSet::new(), BTreeSet::new()));
     }
 
     let nodes_by_id: HashMap<&str, &GraphNode> = source_graph.nodes.iter()
