@@ -4020,27 +4020,38 @@ fn read_source_thumbnail(
     donor: &CostumeDonor<'_>,
     item: &Document,
     field: &'static str,
-) -> Result<SourceThumbnail, Box<dyn Error>> {
+) -> Result<Option<SourceThumbnail>, Box<dyn Error>> {
+    // The published thumbnail helper expects the CDN document and its texture
+    // asset in the donor bundle. Some source builds place those UI assets elsewhere.
+    // In that case the dependency graph's original assets are retained unchanged.
     let index = source.ebx_index(donor.toc, donor.bundle)?;
-    let item_slot = external_import_slot(item, field, "costume item")?;
-    let cdn_entry = index.get(&item.imports[item_slot].file_guid)
-        .ok_or_else(|| format!("{field} CDN document is not in the source costume bundle {}.", donor.bundle))?;
+    let Ok(item_slot) = external_import_slot(item, field, "costume item") else {
+        return Ok(None);
+    };
+    let Some(cdn_entry) = index.get(&item.imports[item_slot].file_guid) else {
+        return Ok(None);
+    };
     let cdn = source.read_ebx(cdn_entry)?;
     if cdn.root_type != "DingoCdnTexture" {
-        return Err(format!("{} is {}, not DingoCdnTexture.", cdn_entry.name, cdn.root_type).into());
+        return Ok(None);
     }
-    let ref_slot = external_import_slot(&cdn, "Ref", &cdn_entry.name)?;
-    let texture_entry = index.get(&cdn.imports[ref_slot].file_guid)
-        .ok_or_else(|| format!("{}'s texture Ref is not in source bundle {}.", cdn_entry.name, donor.bundle))?;
+    let Ok(ref_slot) = external_import_slot(&cdn, "Ref", &cdn_entry.name) else {
+        return Ok(None);
+    };
+    let Some(texture_entry) = index.get(&cdn.imports[ref_slot].file_guid) else {
+        return Ok(None);
+    };
     let texture_document = source.read_ebx(texture_entry)?;
-    let rid = texture_document.instances.first()
+    let Some(rid) = texture_document.instances.first()
         .and_then(|instance| instance.object.as_ref())
         .and_then(|object| object.field("Resource"))
         .and_then(|value| match value { Value::Resource(rid) => Some(*rid), _ => None })
-        .ok_or_else(|| format!("{} has no texture Resource id.", texture_entry.name))?;
+    else {
+        return Ok(None);
+    };
     let resource = source.resource(donor.toc, donor.bundle, rid)?;
     if resource.rtype != TEXTURE {
-        return Err(format!("{} points to resource type {:#010x}, not Texture.", texture_entry.name, resource.rtype).into());
+        return Ok(None);
     }
     let header = texture::read(&resource.bytes)?;
     if !matches!(header.format, 66 | 67)
@@ -4049,10 +4060,7 @@ fn read_source_thumbnail(
         || header.mip_count != 1
         || header.first_mip != 0
     {
-        return Err(format!(
-            "{} is not a single-level BC7 thumbnail (format {}, slices {}, depth {}, mips {}, first_mip {}).",
-            texture_entry.name, header.format, header.slices, header.depth, header.mip_count, header.first_mip
-        ).into());
+        return Ok(None);
     }
     let bundle = source.bundle(donor.toc, donor.bundle)?;
     let (file, decoded_size) = bundle.chunk(source, &header.chunk)?;
@@ -4064,7 +4072,7 @@ fn read_source_thumbnail(
     let rgba = TextureDecoder::default().decode_rgba8(
         TexFormat::Bc7, u32::from(header.width), u32::from(header.height), &pixels,
     )?;
-    Ok(SourceThumbnail {
+    Ok(Some(SourceThumbnail {
         picture: thumbnail::Picture {
             width: u32::from(header.width),
             height: u32::from(header.height),
@@ -4074,7 +4082,7 @@ fn read_source_thumbnail(
         texture_name: texture_entry.name.clone(),
         texture_rid: rid,
         chunk_name: guid_text(&header.chunk),
-    })
+    }))
 }
 
 fn source_thumbnail_assets_are_exclusive(
@@ -4282,17 +4290,22 @@ fn apply_costume_donor_pipeline(
         toc: &source_found.entry.toc,
         bundle: &source_found.entry.bundle,
     };
-    let source_item_thumbnails = [
+    let source_item_thumbnails = match (
         read_source_thumbnail(source, &donor, &source_found.document, "Thumbnail")?,
         read_source_thumbnail(source, &donor, &source_found.document, "ThumbnailLarge")?,
-    ];
-    let can_rebuild_thumbnails = source_thumbnail_assets_are_exclusive(
-        graph, &source_found.document.file_guid,
-        &source_item_thumbnails[0], &source_item_thumbnails[1],
-    );
+    ) {
+        (Some(small), Some(large)) => Some([small, large]),
+        _ => None,
+    };
+    let can_rebuild_thumbnails = source_item_thumbnails.as_ref().is_some_and(|pictures| {
+        source_thumbnail_assets_are_exclusive(
+            graph, &source_found.document.file_guid, &pictures[0], &pictures[1],
+        )
+    });
     let mut assets = original_assets;
     if can_rebuild_thumbnails {
-        let remove: BTreeSet<(u32, String)> = source_item_thumbnails.iter().flat_map(|thumbnail| [
+        let pictures = source_item_thumbnails.as_ref().expect("thumbnail availability was checked");
+        let remove: BTreeSet<(u32, String)> = pictures.iter().flat_map(|thumbnail| [
             (1, thumbnail.cdn_name.to_ascii_lowercase()),
             (1, thumbnail.texture_name.to_ascii_lowercase()),
             (2, thumbnail.texture_name.to_ascii_lowercase()),
@@ -4308,9 +4321,10 @@ fn apply_costume_donor_pipeline(
         &|name| replacements.get(name), HeaderUnknowns::Zero,
     )?;
     let thumbnailed = if can_rebuild_thumbnails {
+        let pictures = source_item_thumbnails.as_ref().expect("thumbnail availability was checked");
         let thumbnails = thumbnail::Thumbnails {
-            small: source_item_thumbnails[0].picture.clone(),
-            large: source_item_thumbnails[1].picture.clone(),
+            small: pictures[0].picture.clone(),
+            large: pictures[1].picture.clone(),
         };
         Some(thumbnail::set_thumbnail(
             &mut mod_file, source, Some(oodle), &donor, costume_name, &thumbnails,
@@ -4358,7 +4372,7 @@ fn apply_costume_donor_pipeline(
             let _ = writeln!(report, "  {}: {} <- {}", image.field, image.texture, image.donor);
         }
     } else {
-        let _ = writeln!(report, "Thumbnails retained: shared source dependencies were detected.");
+        let _ = writeln!(report, "Thumbnails retained from the dependency graph: source CDN assets were unavailable to the helper or could not be proven exclusive to this item.");
     }
     let _ = writeln!(report, "Source body-shape target chunks preserved: {}", source_shape_chunks.len());
     for (name, sections) in &source_shape_chunks {
