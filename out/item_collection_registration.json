@@ -1,0 +1,12 @@
+{
+  "source_collection": "items/_seasons/0.32.5/ownables/0.32.5_itemcollection",
+  "reskate_collection": "items/_seasons/0.32.0/ownables/0.32.0_itemcollection",
+  "source_collection_file_guid": "fc4849ab-cc1f-4f97-8adb-32bfd2322371",
+  "reskate_collection_file_guid": "154481fb-9fb6-4056-9f31-7c29ac90e4ab",
+  "item_path": "items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001",
+  "item_file_guid": "d51563b1-271e-4bb2-b426-0ffe90748553",
+  "item_class_guid": "fcc811d1-891d-481a-966c-db591dc08d40",
+  "array_index": 280,
+  "appended": true,
+  "output_project": ".\\out\\own_topshirt_krooked_tshirtrelaxed_00001.fbproject"
+}
