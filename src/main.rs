@@ -3900,6 +3900,25 @@ fn costume_asset_name(document: &Document, fallback_path: &str) -> Result<String
     Ok(name)
 }
 
+fn read_project_meshset(asset: &ProjectAsset) -> Result<meshset::MeshSet, Box<dyn Error>> {
+    if asset.res_meta.len() != 16 {
+        return Err(format!(
+            "MeshSet resource {} has {} metadata bytes, expected 16.",
+            asset.name, asset.res_meta.len()
+        ).into());
+    }
+    let meta: &[u8; 16] = asset.res_meta.as_slice().try_into()?;
+    let decoded = meshset::read_resource(&asset.data, meta)?;
+    let (round_trip, round_trip_meta) = meshset::write(&decoded)?;
+    if round_trip != asset.data || &round_trip_meta[..] != meta {
+        return Err(format!(
+            "MeshSet resource {} failed Primase's read/write identity check.",
+            asset.name
+        ).into());
+    }
+    Ok(decoded)
+}
+
 fn project_assets_to_costume_fbmod(
     assets: &[ProjectAsset],
     title: &str,
@@ -3977,7 +3996,7 @@ fn project_assets_to_costume_fbmod(
     if !mesh_chunk_seen {
         return Err("The source dependency graph did not identify a MeshSet LOD chunk; refusing to build costume additions against an arbitrary chunk.".into());
     }
-    let meshset = meshset::read_resource(&meshsets[0].data, &meshsets[0].res_meta)?;
+    let meshset = read_project_meshset(meshsets[0])?;
     for lod in &meshset.lods {
         let chunk_name = guid_text(&lod.chunk);
         if !output.entries.iter().any(|entry| {
@@ -5201,7 +5220,7 @@ fn refresh_project_asset_links(
                 links.insert(guid_text(&header.chunk));
             }
             2 if asset.res_type == MESHSET => {
-                let set = meshset::read_resource(&asset.data, &asset.res_meta)?;
+                let set = read_project_meshset(asset)?;
                 for lod in set.lods {
                     links.insert(guid_text(&lod.chunk));
                 }
@@ -5323,7 +5342,7 @@ fn validate_project_dependencies(
         let required_chunks: Vec<[u8; 16]> = if asset.res_type == TEXTURE {
             vec![texture::read(&asset.data)?.chunk]
         } else if asset.res_type == MESHSET {
-            meshset::read_resource(&asset.data, &asset.res_meta)?
+            read_project_meshset(asset)?
                 .lods
                 .into_iter()
                 .map(|lod| lod.chunk)
