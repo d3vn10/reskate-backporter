@@ -2506,7 +2506,7 @@ fn compare_source_graph(
                     comparison.reskate_matches = format_graph_locations(&candidates);
                     comparison.status = "same_resource_name_and_type_reused".to_owned();
                     comparison.notes.push(format!(
-                        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID {candidate_id:#018x}; the source resource and chunks are omitted."
+                        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID {candidate_id:#018x}; source resource data is omitted, along with chunks used only by that resource."
                     ));
                 } else if candidate_ids.is_empty() {
                     comparison.status = "no_reskate_resource_name_and_type_match".to_owned();
@@ -5858,9 +5858,9 @@ fn apply_costume_donor_pipeline(
         &modified_preset_nodes,
     )?;
 
-    // The FBMOD carries source item/AP data and only those mesh/resource
-    // dependencies not already available byte-for-byte in ReSkate. Its AP
-    // imports and item thumbnail imports point into the selected ReSkate donor.
+    // The FBMOD carries source item/AP data and dependencies without a matching
+    // ReSkate resource name/type. References to reused ReSkate resources have
+    // already been rewritten; AP and thumbnail imports may also point to donor assets.
     let mut mod_file = project_assets_to_costume_fbmod(
         &assets, &source_found.entry.name, GAME_VERSION,
     )?;
