@@ -2908,30 +2908,21 @@ fn graph_asset_to_project(
                 return Ok(None);
             }
             let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
-            let existing_locations: Vec<_> = Vec::new();
             let user_data = if resource_type == TEXTURE {
                 "reskate-cosmetic-texture:v1".to_owned()
             } else {
                 String::new()
             };
-            let mut bundles: Vec<String> = existing_locations.iter()
-                .map(|row| row.entry.bundle.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            if bundles.is_empty() {
-                bundles.push(donor_bundle.to_owned());
-            }
             Ok(Some(ProjectAsset {
                 kind: 2,
-                added: existing_locations.is_empty(),
+                added: true,
                 name: resource.name,
                 user_data,
                 res_type: resource.rtype,
                 res_rid: rid,
                 res_meta: resource.meta.to_vec(),
                 id: [0; 16],
-                bundles,
+                bundles: vec![donor_bundle.to_owned()],
                 superbundles: Vec::new(),
                 links,
                 range_start: 0,
@@ -3920,12 +3911,14 @@ fn resolve_reskate_resource_remaps(
             0 => {}
             1 => {
                 let target_id = *candidate_ids.iter().next().unwrap();
-                if let Some(previous) = remaps.insert(source_id, target_id) {
-                    if previous != target_id {
+                if let Some(previous) = remaps.get(&source_id) {
+                    if *previous != target_id {
                         return Err(format!(
                             "Source resource ID {source_id:#018x} resolved to conflicting ReSkate IDs {previous:#018x} and {target_id:#018x}.",
                         ).into());
                     }
+                } else {
+                    remaps.insert(source_id, target_id);
                 }
                 println!(
                     "Resource reuse: {} ({source_id:#018x} -> ReSkate {target_id:#018x})",
@@ -3982,7 +3975,7 @@ fn build_project_assets(
     for node in &graph.nodes {
         if let Some(mut asset) = graph_asset_to_project(
             source, source_index, reskate, reskate_index, graph, node,
-            item_path, donor_item, donor_bundle, donor_superbundle, resource_remaps,
+            item_path, donor_item, donor_bundle, donor_superbundle, &resource_remaps,
         )? {
             if asset.kind == 1 {
                 let (decoded, efix) = remap_project_ebx_resource_ids(&mut asset, &resource_remaps)?;
