@@ -3264,10 +3264,10 @@ fn merge_bundle_ref_table(
     Ok((output, output_meta, added))
 }
 
-fn find_bundle_ref_table_resource(
+fn find_bundle_ref_table_resource_optional(
     source: &Source<'_>,
     index: &GlobalAssetIndex,
-) -> Result<(LocatedAsset, Vec<u8>, [u8; 16]), Box<dyn Error>> {
+) -> Result<Option<(LocatedAsset, Vec<u8>, [u8; 16])>, Box<dyn Error>> {
     const TABLE_NAME: &str = "characters/customization/configs/cas_main_bundlereftable";
     const TABLE_TYPE: u32 = 0x428e_c9d4;
     let mut candidates = BTreeMap::new();
@@ -3280,15 +3280,25 @@ fn find_bundle_ref_table_resource(
             }
         }
     }
-    if candidates.len() != 1 {
-        return Err(format!(
-            "Expected one {TABLE_NAME} BundleRefTableResource, found {}.",
-            candidates.len()
-        ).into());
+    match candidates.len() {
+        0 => Ok(None),
+        1 => {
+            let (rid, location) = candidates.into_iter().next().unwrap();
+            let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
+            Ok(Some((location, resource.bytes, resource.meta)))
+        }
+        count => Err(format!(
+            "Expected at most one {TABLE_NAME} BundleRefTableResource, found {count} distinct resource IDs."
+        ).into()),
     }
-    let (rid, location) = candidates.into_iter().next().unwrap();
-    let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
-    Ok((location, resource.bytes, resource.meta))
+}
+
+fn find_bundle_ref_table_resource(
+    source: &Source<'_>,
+    index: &GlobalAssetIndex,
+) -> Result<(LocatedAsset, Vec<u8>, [u8; 16]), Box<dyn Error>> {
+    find_bundle_ref_table_resource_optional(source, index)?
+        .ok_or_else(|| "BundleRefTableResource is missing from this installation.".into())
 }
 
 
@@ -3605,22 +3615,61 @@ fn build_bundle_ref_table_project_asset(
     presets.dedup();
     if presets.is_empty() { return Ok(None); }
 
-    let (_source_location, source_data, source_meta) = find_bundle_ref_table_resource(source, source_index)?;
-    let (reskate_location, reskate_data, reskate_meta) = find_bundle_ref_table_resource(reskate, reskate_index)?;
-    let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
-        &reskate_data, &reskate_meta, &source_data, &source_meta, &presets,
-    )?;
-    let rid = reskate_location.entry.resource_id.ok_or("ReSkate bundle-reference table has no resource ID")?;
-    let bundles: Vec<String> = reskate_index.by_resource_id.get(&rid).into_iter().flatten()
+    let (source_location, source_data, source_meta) =
+        find_bundle_ref_table_resource(source, source_index)?;
+    if let Some((reskate_location, reskate_data, reskate_meta)) =
+        find_bundle_ref_table_resource_optional(reskate, reskate_index)? {
+        let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
+            &reskate_data, &reskate_meta, &source_data, &source_meta, &presets,
+        )?;
+        let rid = reskate_location.entry.resource_id
+            .ok_or("ReSkate bundle-reference table has no resource ID")?;
+        let bundles: Vec<String> = reskate_index.by_resource_id.get(&rid).into_iter().flatten()
+            .map(|location| location.entry.bundle.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        return Ok(Some(ProjectAsset {
+            kind: 2,
+            added: false,
+            name: reskate_location.entry.name,
+            user_data: "reskate-cosmetic-registration:v1".to_owned(),
+            res_type: reskate_location.entry.resource_type
+                .ok_or("ReSkate bundle-reference table has no resource type")?,
+            res_rid: rid,
+            res_meta: merged_meta,
+            id: [0; 16],
+            bundles,
+            superbundles: Vec::new(),
+            links: presets,
+            range_start: 0,
+            range_end: 0,
+            logical_offset: 0,
+            logical_size: 0,
+            first_mip: -1,
+            data: merged_data,
+        }));
+    }
+
+    // Some ReSkate builds have no BundleRefTableResource at all. In that case
+    // copy the source table as a new resource; never substitute a different
+    // ReSkate table merely because it is the only candidate in the index.
+    let source_table = parse_bundle_ref_table(&source_data, &source_meta)?;
+    for preset in &presets {
+        if !source_table.presets.contains_key(preset) {
+            return Err(format!("Source BundleRefTableResource has no registration for appearance preset {preset}.").into());
+        }
+    }
+    let rid = source_location.entry.resource_id
+        .ok_or("Source bundle-reference table has no resource ID")?;
+    let bundles: Vec<String> = source_index.by_resource_id.get(&rid).into_iter().flatten()
         .map(|location| location.entry.bundle.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     Ok(Some(ProjectAsset {
         kind: 2,
-        added: false,
-        name: reskate_location.entry.name,
+        added: true,
+        name: source_location.entry.name,
         user_data: "reskate-cosmetic-registration:v1".to_owned(),
-        res_type: reskate_location.entry.resource_type.ok_or("ReSkate bundle-reference table has no resource type")?,
+        res_type: source_location.entry.resource_type
+            .ok_or("Source bundle-reference table has no resource type")?,
         res_rid: rid,
-        res_meta: merged_meta,
+        res_meta: source_meta.to_vec(),
         id: [0; 16],
         bundles,
         superbundles: Vec::new(),
@@ -3630,7 +3679,7 @@ fn build_bundle_ref_table_project_asset(
         logical_offset: 0,
         logical_size: 0,
         first_mip: -1,
-        data: merged_data,
+        data: source_data,
     }))
 }
 
