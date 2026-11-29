@@ -2655,6 +2655,13 @@ struct ProjectAsset {
     data: Vec<u8>,
 }
 
+fn project_asset_name_hash(name: &str) -> u32 {
+    // ReSkate Studio's Fnv1.HashString implementation.
+    name.as_bytes()
+        .iter()
+        .fold(5381u32, |hash, byte| hash.wrapping_mul(33) ^ u32::from(*byte))
+}
+
 fn project_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
 fn project_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
 fn project_i32(out: &mut Vec<u8>, value: i32) { out.extend_from_slice(&value.to_le_bytes()); }
@@ -3014,6 +3021,14 @@ fn graph_asset_to_project(
                 }).unwrap_or(-1);
                 (manifest_chunk.loff, u64::from(manifest_chunk.lsize), first_mip)
             };
+            // Studio resolves a new chunk's H32 against the EBX/RES asset
+            // that owns it, then carries that asset's bundle associations
+            // onto the chunk. Keep the resource path hash in the project.
+            let h32 = resource_parents.iter()
+                .find_map(|parent| parent.path.as_deref())
+                .map(project_asset_name_hash)
+                .unwrap_or(0);
+
             let id_bytes = raw_key.as_bytes();
             if id_bytes.len() != 32 { return Err(format!("Chunk GUID has invalid manifest form: {raw_key}").into()); }
             let mut id = [0u8; 16];
@@ -3052,7 +3067,7 @@ fn graph_asset_to_project(
                 range_end: 0,
                 logical_offset,
                 logical_size,
-                h32: 0,
+                h32,
                 first_mip,
                 data,
             }))
@@ -4620,7 +4635,7 @@ fn make_texture_project_assets(
         range_end: 0,
         logical_offset: 0,
         logical_size: u64::try_from(pixels.len())?,
-        h32: 0,
+        h32: project_asset_name_hash(name),
         first_mip: 0,
         data: pixels.to_vec(),
     });
