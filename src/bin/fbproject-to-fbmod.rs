@@ -178,7 +178,7 @@ fn add_oodle_payload(
     // Kraken level-4 blocks, falling back to raw blocks when compression does
     // not make a block smaller.
     let encoded = Cas { oodle: Some(oodle) }.compress(decoded)?;
-    if let Some(index) = output.payloads.iter().position(|payload| *payload == encoded) {
+    if let Some(index) = output.payloads.iter().position(|payload| payload == &encoded) {
         return Ok(index);
     }
     output.payloads.push(encoded);
