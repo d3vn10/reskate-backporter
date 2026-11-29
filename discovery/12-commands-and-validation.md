@@ -14,6 +14,18 @@ Run commands from the repository root.
 
 The cache stores manifest locations and identity maps, not every decoded asset payload. Rebuild after the corresponding Data folder changes.
 
+## Discover new and removed item paths
+
+Discovery is a standalone binary. Either input can be a Data folder or its matching `.bin` index cache:
+
+    cargo run --release --bin discover -- `
+      "G:\Game\Data" `
+      "G:\ReSkatePlus\reskate_game.bin" `
+      "G:\Game\oo2core_9_win64.dll" `
+      ".\out\discovery"
+
+When both inputs are `.bin` caches, the Data folders and Oodle DLL are not opened or required; pass any placeholder for the Oodle argument. If either input is a Data folder, Oodle is required to build that side's index. The output contains `new_items.txt`, `removed_items.txt`, `new_items.json`, and `scan_summary.txt`.
+
 ## Compare a source cosmetic to a ReSkate donor
 
     cargo run --release -- compare `
