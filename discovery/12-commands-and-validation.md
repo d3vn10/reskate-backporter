@@ -1,0 +1,115 @@
+# Commands and validation
+
+Run commands from the repository root.
+
+## Build and check
+
+    cargo check
+    cargo build --release
+
+## Build index caches
+
+    cargo run --release -- index "G:\Game\Data" "G:\Game\oo2core_9_win64.dll" ".\out\source_game.bin"
+    cargo run --release -- index "G:\ReSkatePlus\Data" "G:\ReSkatePlus\oo2core_9_win64.dll" ".\out\reskate_game.bin"
+
+The cache stores manifest locations and identity maps, not every decoded asset payload. Rebuild after the corresponding Data folder changes.
+
+## Compare a source cosmetic to a ReSkate donor
+
+    cargo run --release -- compare `
+      "G:\Game\Data" `
+      "G:\ReSkatePlus\Data" `
+      "G:\Game\oo2core_9_win64.dll" `
+      ".\out" `
+      "items/cust_tops/source_item" `
+      "items/cust_tops/reskate_donor"
+
+Either Data-folder argument can be replaced with its .bin index cache.
+
+## Inspect BundleRefTable
+
+    cargo run --release -- inspect-bundlereftable `
+      "G:\Game\Data" `
+      "G:\ReSkatePlus\Data" `
+      "G:\Game\oo2core_9_win64.dll" `
+      ".\out\bundle-ref-inspection"
+
+The command writes decoded .res, .meta, and .txt files for source and ReSkate. The raw resource and metadata files are the strongest evidence; text may include candidate section interpretations.
+
+## Inspect external references
+
+    cargo run --release -- inspect-external-refs `
+      "G:\ReSkatePlus\Data" `
+      "G:\ReSkatePlus\oo2core_9_win64.dll" `
+      ".\out\external-refs" `
+      "items/_seasons/0.32.0/ownables/0.32.0_itemcollection"
+
+## Trace a GUID
+
+    cargo run --release -- trace-guid `
+      "G:\Game\Data" `
+      "G:\ReSkatePlus\Data" `
+      "G:\Game\oo2core_9_win64.dll" `
+      ".\out\guid-trace" `
+      "00000000-0000-0000-0000-000000000000" `
+      ".\out\source_item.fbproject"
+
+Replace the placeholder GUID and project path with actual inputs.
+
+## Default extraction mode
+
+If the first CLI argument is not a named subcommand, the main executable treats it as the Data folder/cache for default extraction/report mode:
+
+    cargo run --release -- `
+      "G:\ReSkatePlus\Data" `
+      "G:\ReSkatePlus\oo2core_9_win64.dll" `
+      ".\out" `
+      "items/cust_tops/example_item" `
+      625200 `
+      64
+
+The item path, game version, and graph depth can be defaulted by the program; explicit values make tests reproducible.
+
+## FBPROJECT to FBMOD
+
+This binary expects the backporter's RSPROJT1 v2 project layout and an external Oodle DLL:
+
+    cargo run --release --bin fbproject-to-fbmod -- `
+      ".\out\dickies_tightcrop_pink.fbproject" `
+      ".\out\dickies_tightcrop_pink.backport.fbmod" `
+      "G:\ReSkatePlus\oo2core_9_win64.dll"
+
+The converter loads Oodle V9, reads the project, builds the H32 lookup, encodes each decoded payload into CAS with Oodle or raw fallback, writes the FBMOD, reads it back for validation, and writes the output.
+
+## Byte-for-byte FBMOD comparison
+
+    cargo run --release --bin compare-fbmods -- `
+      ".\out\dickies_tightcrop_pink.fbmod" `
+      ".\out\dickies_tightcrop_pink.backport.fbmod"
+
+Interpretation:
+- RESULT: IDENTICAL means all bytes match;
+- RESULT: DIFFERENT prints first differing offset/hex context and parsed differences when both files parse.
+
+For chunk differences, inspect both Entry.bundles and ChunkInfo.added_bundles. They are different fields. Payload differences include CAS codec and decoded/stored lengths.
+
+## IntelliJ IDEA run configurations
+
+The repository contains:
+- .run/FBPROJECT to FBMOD.run.xml;
+- .run/Compare FBMOD files.run.xml.
+
+The converter configuration has example input/output paths and the Oodle path G:/ReSkatePlus/oo2core_9_win64.dll. Update paths for another machine/sample. The comparison configuration compares the selected Studio and converted FBMOD files.
+
+## Recommended parity sequence
+
+1. Generate the FBPROJECT with the main compare command.
+2. Open it in ReSkate Studio and compile it.
+3. Save Studio's FBMOD without altering the project.
+4. Convert the same FBPROJECT with fbproject-to-fbmod.
+5. Compare with compare-fbmods.
+6. If different, use the parsed report to identify the first differing field class.
+7. Change one serialization behavior at a time, rebuild, reconvert, and compare again.
+8. Even after exact equality, install and test in-game.
+
+Do not compare a Studio FBMOD built from an older project with a converted FBMOD from a newer project and treat every difference as a serializer bug.

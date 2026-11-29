@@ -126,3 +126,7 @@ The FBPROJECT writer uses ReSkate Studio's `RSPROJT1` version-2 format. It packa
 This is the first end-to-end project packaging pass. It does not yet perform format-aware equivalence checks or remap source references to alternate ReSkate GUIDs. Those cases remain explicit backporting work rather than being silently treated as equivalent.
 
 Exact EBX paths and identifiers are used for direct dependency matches. Same-name resource matches and donor MeshSet structural signatures are reported as leads, not confirmed replacements. EBX field-level and resource/chunk payload equivalence checks remain future work.
+
+## Technical discovery notes
+
+A detailed, source-linked reference for the format and workflow investigations is maintained in [`discovery/`](discovery/README.md). It covers the Rust implementation, Frostbite Data/TOC/bundle/CAS structure, EBX/RES/chunks, FBPROJECT/FBMOD, ReSkate Studio behavior, item collections, BundleRefTable handling, parity experiments, and unresolved questions.
