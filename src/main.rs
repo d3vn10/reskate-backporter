@@ -2446,7 +2446,7 @@ struct DiscoveryReport {
     removed_items: Vec<RemovedItemRecord>,
 }
 
-fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
+pub(crate) fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     if args.len() != 4 {
         return Err(
             "Usage: reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>"
@@ -2460,23 +2460,52 @@ fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     let output_dir = PathBuf::from(&args[3]);
     fs::create_dir_all(&output_dir)?;
 
-    let source_folder = Folder::open(&source_root)?;
-    let reskate_folder = Folder::open(&reskate_root)?;
-    let oodle = unsafe { Oodle::load(&oodle_path, Version::V9)? };
-
-    let source = Source {
-        folder: &source_folder,
-        base: Some(&source_folder),
-        oodle: Some(&oodle),
+    // Cached indexes already contain the manifest metadata needed by discovery.
+    // Only open Data folders and load Oodle for inputs that still need indexing.
+    let source_folder = if source_cached.is_none() {
+        Some(Folder::open(&source_root)?)
+    } else {
+        None
     };
-    let reskate = Source {
-        folder: &reskate_folder,
-        base: Some(&reskate_folder),
-        oodle: Some(&oodle),
+    let reskate_folder = if reskate_cached.is_none() {
+        Some(Folder::open(&reskate_root)?)
+    } else {
+        None
+    };
+    let oodle = if source_folder.is_some() || reskate_folder.is_some() {
+        Some(unsafe { Oodle::load(&oodle_path, Version::V9)? })
+    } else {
+        None
     };
 
-    let (source_index, source_unread) = get_or_build_index(source_cached, &source, &source_folder, "source")?;
-    let (reskate_index, reskate_unread) = get_or_build_index(reskate_cached, &reskate, &reskate_folder, "ReSkate")?;
+    let (source_index, source_unread) = match source_cached {
+        Some(cached) => {
+            println!("Using cached source asset index.");
+            cached
+        }
+        None => {
+            let folder = source_folder.as_ref().expect("uncached source has an open Data folder");
+            let source = Source { folder, base: Some(folder), oodle: oodle.as_ref() };
+            println!("Indexing source installation...");
+            let mut unread = Vec::new();
+            let index = build_global_index(&source, folder, &mut unread)?;
+            (index, unread)
+        }
+    };
+    let (reskate_index, reskate_unread) = match reskate_cached {
+        Some(cached) => {
+            println!("Using cached ReSkate asset index.");
+            cached
+        }
+        None => {
+            let folder = reskate_folder.as_ref().expect("uncached ReSkate input has an open Data folder");
+            let reskate = Source { folder, base: Some(folder), oodle: oodle.as_ref() };
+            println!("Indexing ReSkate installation...");
+            let mut unread = Vec::new();
+            let index = build_global_index(&reskate, folder, &mut unread)?;
+            (index, unread)
+        }
+    };
 
     // Only compare complete EBX asset paths. Basenames, GUID similarity, and content
     // are intentionally not used to discover candidates.
@@ -8054,7 +8083,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
         eprintln!("       reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>");
-        eprintln!("       reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>");
@@ -8063,9 +8091,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if first_arg == "index" {
         return run_index(args.collect());
-    }
-    if first_arg == "discover" {
-        return run_discovery(args.collect());
     }
     if first_arg == "compare" {
         return run_compare(args.collect());
