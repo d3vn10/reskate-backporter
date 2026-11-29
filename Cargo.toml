@@ -2,6 +2,7 @@
 name = "reskate-backporter"
 version = "0.1.0"
 edition = "2024"
+default-run = "reskate-backporter"
 
 [dependencies]
 primase-core = "0.2"
