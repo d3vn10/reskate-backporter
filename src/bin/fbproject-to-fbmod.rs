@@ -169,6 +169,23 @@ fn read_project(path: &Path) -> Result<Project> {
     Ok(Project { profile, game_version, title, author, category, mod_version, description, link, assets })
 }
 
+fn project_asset_name_hash(name: &str) -> u32 {
+    // ReSkate Studio's Fnv1.HashString: seed 5381, multiply by 33, XOR each UTF-8 byte.
+    name.as_bytes()
+        .iter()
+        .fold(5381u32, |hash, byte| hash.wrapping_mul(33) ^ u32::from(*byte))
+}
+
+fn unique_bundle_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut unique = Vec::new();
+    for name in names {
+        if !unique.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name)) {
+            unique.push(name);
+        }
+    }
+    unique
+}
+
 fn add_oodle_payload(
     output: &mut Fbmod,
     decoded: &[u8],
@@ -186,6 +203,16 @@ fn add_oodle_payload(
 }
 
 fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
+    // Match Frosty/ReSkate Studio's project loader: EBX and RES assets are
+    // indexed by Fnv1.HashString(Name), then a newly-created chunk inherits
+    // the base bundle associations of the asset named by its H32.
+    let mut h32_assets: std::collections::HashMap<u32, (String, Vec<String>)> =
+        std::collections::HashMap::new();
+    for asset in project.assets.iter().filter(|asset| asset.kind == 1 || asset.kind == 2) {
+        h32_assets.entry(project_asset_name_hash(&asset.name))
+            .or_insert_with(|| (asset.name.clone(), asset.bundles.clone()));
+    }
+
     let mut output = Fbmod {
         version: fbmod::VERSION,
         profile: project.profile,
@@ -209,7 +236,39 @@ fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
     };
 
     for asset in project.assets {
-        let bundle_hashes = asset.bundles.iter().map(|name| bundle_hash(name)).collect();
+        // Chunk entries have no common modify-bundle list in Studio's FBMOD.
+        // Their AddedBundles come from the project's explicit chunk bundles
+        // plus the H32-linked EBX/RES asset's base bundle associations.
+        let bundle_hashes = if asset.kind == 3 {
+            Vec::new()
+        } else {
+            asset.bundles.iter().map(|name| bundle_hash(name)).collect()
+        };
+        let chunk_added_bundle_names = if asset.kind == 3 {
+            let inferred = h32_assets.get(&asset.h32).map(|(_, bundles)| bundles.clone())
+                .unwrap_or_default();
+            unique_bundle_names(inferred.into_iter().chain(asset.bundles.iter().cloned()))
+        } else {
+            Vec::new()
+        };
+        if asset.kind == 3 {
+            match h32_assets.get(&asset.h32) {
+                Some((owner, bundles)) => println!(
+                    "Chunk {} H32={:#010X} resolves to {} with bundles [{}]; added bundles [{}]",
+                    asset.name,
+                    asset.h32,
+                    owner,
+                    bundles.join(", "),
+                    chunk_added_bundle_names.join(", "),
+                ),
+                None => println!(
+                    "Chunk {} H32={:#010X} has no matching EBX/RES asset in the FBPROJECT; explicit added bundles [{}]",
+                    asset.name,
+                    asset.h32,
+                    chunk_added_bundle_names.join(", "),
+                ),
+            }
+        }
         let payload_index = add_oodle_payload(&mut output, &asset.data, oodle)?;
         let stored = Some(Stored {
             index: payload_index,
@@ -232,7 +291,7 @@ fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
                 logical_size: asset.logical_size,
                 h32: asset.h32,
                 first_mip: asset.first_mip,
-                added_bundles: asset.superbundles.iter().map(|name| bundle_hash(name)).collect(),
+                added_bundles: chunk_added_bundle_names.iter().map(|name| bundle_hash(name)).collect(),
             }),
             _ => unreachable!(),
         };
