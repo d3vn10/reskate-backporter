@@ -2722,8 +2722,9 @@ fn validate_fbproject(data: &[u8], expected_assets: usize) -> Result<(), Box<dyn
                 return Err("FBPROJECT EBX asset has invalid GUID fields".into()),
             2 if primary_id.iter().any(|byte| *byte != 0) || chunk_id.iter().any(|byte| *byte != 0) =>
                 return Err("FBPROJECT RES asset has unexpected GUID fields".into()),
-            3 if primary_id.iter().all(|byte| *byte == 0) || chunk_id.iter().all(|byte| *byte == 0) =>
-                return Err("FBPROJECT chunk asset must contain its chunk GUID in both GUID fields".into()),
+            3 if chunk_id.iter().all(|byte| *byte == 0)
+                || (primary_id.iter().any(|byte| *byte != 0) && primary_id != chunk_id) =>
+                return Err("FBPROJECT chunk asset must contain its GUID in the chunk GUID field".into()),
             _ => {}
         }
         project_skip(data, &mut at, 4 * 3 + 8 + 4)?;
@@ -2761,10 +2762,9 @@ fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<
         project_u64(&mut out, if asset.kind == 2 { asset.res_rid } else { 0 });
         project_u64(&mut out, if asset.kind == 2 { asset.res_meta.len() as u64 } else { 0 });
         if asset.kind == 2 { out.extend_from_slice(&asset.res_meta); }
-        // Studio's FBPROJECT format stores the asset GUID in the first GUID
-        // field for both EBX and chunks. Chunk records repeat that GUID in
-        // the second field; RES records leave both GUID fields zeroed.
-        if asset.kind == 1 || asset.kind == 3 { out.extend_from_slice(&asset.id); } else { out.extend_from_slice(&[0; 16]); }
+        // FBPROJECT has separate EBX and chunk GUID slots: EBX identity
+        // is first, chunk identity is second. RES records leave both zeroed.
+        if asset.kind == 1 { out.extend_from_slice(&asset.id); } else { out.extend_from_slice(&[0; 16]); }
         if asset.kind == 3 { out.extend_from_slice(&asset.id); } else { out.extend_from_slice(&[0; 16]); }
         project_u32(&mut out, if asset.kind == 3 { asset.range_start } else { 0 });
         project_u32(&mut out, if asset.kind == 3 { asset.range_end } else { 0 });
