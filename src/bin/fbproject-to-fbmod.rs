@@ -305,6 +305,27 @@ fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
     Ok(output)
 }
 
+// ReSkate Studio's FBMOD writer emits this identifying byte sequence at a
+// stable header location. Normalize the converter output to the Studio marker.
+fn apply_studio_marker(bytes: &mut [u8]) -> Result<()> {
+    const OFFSET: usize = 0x2CD;
+    const CONVERTER_BYTES: [u8; 3] = [0xDD, 0x4B, 0x3E];
+    const STUDIO_BYTES: [u8; 3] = [0x5D, 0x8B, 0x30];
+
+    let marker = bytes.get_mut(OFFSET..OFFSET + STUDIO_BYTES.len())
+        .ok_or("FBMOD is too short to contain the ReSkate Studio marker")?;
+    if marker == STUDIO_BYTES {
+        return Ok(());
+    }
+    if marker != CONVERTER_BYTES {
+        return Err(format!(
+            "Unexpected FBMOD bytes at {OFFSET:#X}: {:02X?}", marker
+        ).into());
+    }
+    marker.copy_from_slice(&STUDIO_BYTES);
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() != 3 {
@@ -317,9 +338,10 @@ fn run() -> Result<()> {
     let project = read_project(input)?;
     let asset_count = project.assets.len();
     let mod_file = project_to_fbmod(project, &oodle)?;
-    let bytes = fbmod::write(&mod_file)?;
+    let mut bytes = fbmod::write(&mod_file)?;
     let parsed = fbmod::read(&bytes)?;
     if parsed != mod_file { return Err("FBMOD read-back validation changed the generated mod".into()); }
+    apply_studio_marker(&mut bytes)?;
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
