@@ -1,6 +1,10 @@
 use std::{env, error::Error, fs, path::Path};
 
-use frostbite_formats::fbmod::{self, Body, ChunkInfo, Entry, Fbmod, ResInfo, Stored};
+use frostbite_formats::{
+    cas::Cas,
+    fbmod::{self, Body, ChunkInfo, Entry, Fbmod, ResInfo, Stored},
+};
+use primase_foundations::compress::{Compressor, oodle::{Oodle, Version}};
 use primase_reskate::write::quickdrop::{bundle_hash, GAME_VERSION, PROFILE};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -165,7 +169,23 @@ fn read_project(path: &Path) -> Result<Project> {
     Ok(Project { profile, game_version, title, author, category, mod_version, description, link, assets })
 }
 
-fn project_to_fbmod(project: Project) -> Result<Fbmod> {
+fn add_oodle_payload(
+    output: &mut Fbmod,
+    decoded: &[u8],
+    oodle: &Oodle,
+) -> Result<usize> {
+    // ReSkate Studio uses the Frostbite CAS writer policy: independent 64 KiB
+    // Kraken level-4 blocks, falling back to raw blocks when compression does
+    // not make a block smaller.
+    let encoded = Cas { oodle: Some(oodle) }.compress(decoded)?;
+    if let Some(index) = output.payloads.iter().position(|payload| *payload == encoded) {
+        return Ok(index);
+    }
+    output.payloads.push(encoded);
+    Ok(output.payloads.len() - 1)
+}
+
+fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
     let mut output = Fbmod {
         version: fbmod::VERSION,
         profile: project.profile,
@@ -190,7 +210,7 @@ fn project_to_fbmod(project: Project) -> Result<Fbmod> {
 
     for asset in project.assets {
         let bundle_hashes = asset.bundles.iter().map(|name| bundle_hash(name)).collect();
-        let payload_index = output.add_payload(&asset.data)?;
+        let payload_index = add_oodle_payload(&mut output, &asset.data, oodle)?;
         let stored = Some(Stored {
             index: payload_index,
             size: u64::try_from(asset.data.len())?,
@@ -228,14 +248,16 @@ fn project_to_fbmod(project: Project) -> Result<Fbmod> {
 
 fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() != 2 {
-        return Err("Usage: cargo run --bin fbproject-to-fbmod -- <input.fbproject> <output.fbmod>".into());
+    if args.len() != 3 {
+        return Err("Usage: cargo run --bin fbproject-to-fbmod -- <input.fbproject> <output.fbmod> <oo2core_9_win64.dll>".into());
     }
     let input = Path::new(&args[0]);
     let output = Path::new(&args[1]);
+    let oodle_path = Path::new(&args[2]);
+    let oodle = unsafe { Oodle::load(oodle_path, Version::V9)? };
     let project = read_project(input)?;
     let asset_count = project.assets.len();
-    let mod_file = project_to_fbmod(project)?;
+    let mod_file = project_to_fbmod(project, &oodle)?;
     let bytes = fbmod::write(&mod_file)?;
     let parsed = fbmod::read(&bytes)?;
     if parsed != mod_file { return Err("FBMOD read-back validation changed the generated mod".into()); }
