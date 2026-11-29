@@ -67,7 +67,8 @@ struct ProjectAsset {
     range_start: u32,
     range_end: u32,
     logical_offset: u32,
-    logical_size: u64,
+    logical_size: u32,
+    h32: u32,
     first_mip: i32,
 }
 
@@ -137,7 +138,8 @@ fn read_project(path: &Path) -> Result<Project> {
         let range_start = c.u32()?;
         let range_end = c.u32()?;
         let logical_offset = c.u32()?;
-        let logical_size = c.u64()?;
+        let logical_size = c.u32()?;
+        let h32 = c.u32()?;
         let first_mip = c.i32()?;
         let bundles = c.strings()?;
         let superbundles = c.strings()?;
@@ -152,7 +154,7 @@ fn read_project(path: &Path) -> Result<Project> {
         assets.push(ProjectAsset {
             kind, added, name, user_data, res_type, res_rid, res_meta,
             bundles, superbundles, data, range_start, range_end, logical_offset,
-            logical_size, first_mip,
+            logical_size, h32, first_mip,
         });
     }
     c.finish()?;
@@ -207,20 +209,8 @@ fn project_to_fbmod(project: Project) -> Result<Fbmod> {
                 range_start: asset.range_start,
                 range_end: asset.range_end,
                 logical_offset: asset.logical_offset,
-                logical_size: u32::try_from(asset.logical_size).map_err(|_| {
-                    format!(
-                        "Chunk {} has logical_size={} (0x{:X}), which exceeds FBMOD's u32 field; payload={} bytes, range={}..{}, logical_offset={}, first_mip={}",
-                        asset.name,
-                        asset.logical_size,
-                        asset.logical_size,
-                        asset.data.len(),
-                        asset.range_start,
-                        asset.range_end,
-                        asset.logical_offset,
-                        asset.first_mip,
-                    )
-                })?,
-                h32: 0,
+                logical_size: asset.logical_size,
+                h32: asset.h32,
                 first_mip: asset.first_mip,
                 added_bundles: asset.superbundles.iter().map(|name| bundle_hash(name)).collect(),
             }),
