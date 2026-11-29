@@ -2650,6 +2650,7 @@ struct ProjectAsset {
     range_end: u32,
     logical_offset: u32,
     logical_size: u64,
+    h32: u32,
     first_mip: i32,
     data: Vec<u8>,
 }
@@ -2769,7 +2770,8 @@ fn write_fbproject(path: &Path, title: &str, assets: &[ProjectAsset]) -> Result<
         project_u32(&mut out, if asset.kind == 3 { asset.range_start } else { 0 });
         project_u32(&mut out, if asset.kind == 3 { asset.range_end } else { 0 });
         project_u32(&mut out, if asset.kind == 3 { asset.logical_offset } else { 0 });
-        project_u64(&mut out, if asset.kind == 3 { asset.logical_size } else { 0 });
+        project_u32(&mut out, if asset.kind == 3 { u32::try_from(asset.logical_size)? } else { 0 });
+        project_u32(&mut out, if asset.kind == 3 { asset.h32 } else { 0 });
         project_i32(&mut out, if asset.kind == 3 { asset.first_mip } else { -1 });
         for list in [&asset.bundles, &asset.superbundles, &asset.links] {
             project_u32(&mut out, u32::try_from(list.len())?);
@@ -2891,6 +2893,7 @@ fn graph_asset_to_project(
                 range_end: 0,
                 logical_offset: 0,
                 logical_size: 0,
+                h32: 0,
                 first_mip: -1,
                 data,
             }))
@@ -2931,6 +2934,7 @@ fn graph_asset_to_project(
                 range_end: 0,
                 logical_offset: 0,
                 logical_size: 0,
+                h32: 0,
                 first_mip: -1,
                 data: resource.bytes,
             }))
@@ -3048,6 +3052,7 @@ fn graph_asset_to_project(
                 range_end: 0,
                 logical_offset,
                 logical_size,
+                h32: 0,
                 first_mip,
                 data,
             }))
@@ -3804,6 +3809,7 @@ fn build_bundle_ref_table_project_asset(
             range_end: 0,
             logical_offset: 0,
             logical_size: 0,
+            h32: 0,
             first_mip: -1,
             data: merged_data,
         }));
@@ -3848,6 +3854,7 @@ fn build_bundle_ref_table_project_asset(
         range_end: 0,
         logical_offset: 0,
         logical_size: 0,
+        h32: 0,
         first_mip: -1,
         data: merged_data,
     }))
@@ -4048,6 +4055,7 @@ fn build_project_assets(
         range_end: 0,
         logical_offset: 0,
         logical_size: 0,
+        h32: 0,
         first_mip: -1,
         data: collection_bytes,
     };
@@ -4550,6 +4558,7 @@ fn make_document_project_asset(
         range_end: 0,
         logical_offset: 0,
         logical_size: 0,
+        h32: 0,
         first_mip: -1,
         data,
     })
@@ -4591,6 +4600,7 @@ fn make_texture_project_assets(
         range_end: 0,
         logical_offset: 0,
         logical_size: 0,
+        h32: 0,
         first_mip: -1,
         data: texture::write(header)?,
     });
@@ -4610,6 +4620,7 @@ fn make_texture_project_assets(
         range_end: 0,
         logical_offset: 0,
         logical_size: u64::try_from(pixels.len())?,
+        h32: 0,
         first_mip: 0,
         data: pixels.to_vec(),
     });
