@@ -19,12 +19,11 @@ The cache stores manifest locations and identity maps, not every decoded asset p
 Discovery is a standalone binary. Either input can be a Data folder or its matching `.bin` index cache:
 
     cargo run --release --bin discover -- `
-      "G:\Game\Data" `
+      "G:\Game\source_game.bin" `
       "G:\ReSkatePlus\reskate_game.bin" `
-      "G:\Game\oo2core_9_win64.dll" `
       ".\out\discovery"
 
-When both inputs are `.bin` caches, the Data folders and Oodle DLL are not opened or required; pass any placeholder for the Oodle argument. If either input is a Data folder, Oodle is required to build that side's index. The output contains `new_items.txt`, `removed_items.txt`, `new_items.json`, and `scan_summary.txt`.
+When both inputs are `.bin` caches, the Data folders and Oodle DLL are not opened or required, and the Oodle argument can be omitted. If either input is a Data folder, add the Oodle DLL before the output folder; Oodle is used only to build the uncached side's index. The output contains `new_items.txt`, `removed_items.txt`, `new_items.json`, and `scan_summary.txt`.
 
 ## Compare a source cosmetic to a ReSkate donor
 
