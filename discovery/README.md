@@ -57,6 +57,7 @@ The original format/implementation notes above remain the reference for detailed
 - **17-conversation-and-project-timeline.md** — reconstructed development history from saved conversations, code excerpts, logs and reports.
 - **18-primase-and-asset-extraction.md** — Primase crates, Frostbite extraction, Oodle, donor graph tooling, MeshSet/rail export and asset-dumper history.
 - **19-claude-handoff.md** — suggested reading order, evidence rules and the next debugging workflow.
+- **20-other-project-handoffs.md** — links to the additional project-specific Claude handoffs in the user's other repositories.
 
 ### Current failure under investigation
 
