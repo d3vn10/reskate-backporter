@@ -80,13 +80,12 @@ A chunk has two relevant bundle-related locations in the FBMOD model:
 
 They are not interchangeable. The comparator reports both separately.
 
-In the Dickies Tight Crop Pink parity test before the latest H32 correction:
-- the common entry bundles list was empty on both files;
-- ChunkInfo.added_bundles differed for two chunks;
-- Studio wrote 0x1C3E4BDD;
-- the converter wrote 0x6285469D, the hash of win32/items.
+Studio's rule (confirmed on the pink and blue_trim references, which the converter now reproduces byte-for-byte):
+- a chunk's project `bundles` are hashed into the common entry bundle list like any other entry;
+- a chunk whose project superbundle is `win32/items` carries added_bundles `[0x1C3E4BDD]`, regardless of H32;
+- the owner asset's bundles are not inherited.
 
-The H32 correction was added afterward. That newer converter still needs to be rerun against the same Studio FBMOD.
+The name behind `0x1C3E4BDD` is unknown; the converter hard-codes it. Details in doc 11.
 
 ## Payload compression and exact matching
 
@@ -94,7 +93,7 @@ The first converter used Fbmod::add_payload, which wraps decoded input in raw CA
 
 The converter now uses Cas { oodle: Some(oodle) }.compress(decoded) with an external Oodle V9 handle. The compressor uses independent 64 KiB Kraken level-4 blocks and raw fallback when compression is not smaller. Identical encoded CAS payloads are reused.
 
-For the Dickies Tight Crop Pink sample, this changed converted size from 910,116 bytes to 271,085 bytes, matching Studio's 271,085-byte file. Structural comparison after this change found only the two chunk added_bundles differences; no payload differences were reported.
+For the Dickies Tight Crop Pink sample, this changed converted size from 910,116 bytes to 271,085 bytes, matching Studio's 271,085-byte file. Structural comparison after this change found only the two chunk added_bundles differences; no payload differences were reported. Those were later fixed (see above).
 
 ## Exact comparison
 

@@ -15,7 +15,7 @@ use frostbite_formats::{
     fbmod::{self, Body, Entry, Fbmod, Stored},
     folder::{EbxEntry, Folder, Source},
     toc::Loc,
-    guid_text, hex, meshset, tangent, texture,
+    depot, guid_text, hex, lookup, meshset, tangent, texture,
     listing::Listed,
     names::GuidNames,
     MESHSET, TEXTURE,
@@ -708,6 +708,38 @@ fn remap_document_resource_ids(
     Ok((decoded_references, efix_references))
 }
 
+/// DIAGNOSTIC (not a pipeline feature): removes the named parameters (file-name part of the ShaderExpressionParameter
+/// asset, comma separated in `DIAG_STRIP_PRESET_PARAMS`) from an appearance preset's `ParamInfo`, to give the preset the
+/// parameter set of a donor whose material does not know them (what ReSkate Studio's own preset for an imported mesh has).
+fn diag_strip_preset_params(
+    asset: &mut ProjectAsset,
+    strip: &BTreeSet<String>,
+    names: &GuidNames,
+) -> Result<usize, Box<dyn Error>> {
+    let mut document = ebx::read(&asset.data)?;
+    if document.root_type != "AppearanceShaderExpressionPreset" {
+        return Ok(0);
+    }
+    let imports: Vec<Option<String>> = document.imports.iter()
+        .map(|import| names.get(&import.file_guid).map(|name| name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase()))
+        .collect();
+    let object = document.instances.first_mut().and_then(|instance| instance.object.as_mut())
+        .ok_or("preset instance is not read")?;
+    let Some(Value::Array(items, _)) = object.field_mut("ParamInfo") else { return Ok(0) };
+    let before = items.len();
+    items.retain(|item| {
+        let Value::Object(entry) = item else { return true };
+        let Some(Value::Object(value)) = entry.field("Value") else { return true };
+        let Some(Value::Pointer(ebx::Pointer::External(index))) = value.field("Parameter") else { return true };
+        !imports.get(*index).and_then(Option::as_ref).is_some_and(|name| strip.contains(name))
+    });
+    let removed = before - items.len();
+    if removed > 0 {
+        asset.data = ebx::write(&document)?;
+    }
+    Ok(removed)
+}
+
 fn remap_project_ebx_resource_ids(
     asset: &mut ProjectAsset,
     remaps: &BTreeMap<u64, u64>,
@@ -1310,6 +1342,33 @@ struct GraphBuilder<'s, 'd: 's> {
     max_nodes: usize,
     omitted_nodes: usize,
     diagnostics: Vec<String>,
+    /// (toc, bundle) in lower case -> ShaderBlockDepot resource IDs in that bundle; built on first use.
+    depots_by_bundle: Option<HashMap<(String, String), Vec<u64>>>,
+}
+
+/// The texture asset file GUIDs referenced by the parameter blocks of `keys` in `parsed`.
+/// A texture parameter's 33 value bytes are a flag and two GUIDs; the second is the texture EBX's file GUID.
+fn depot_texture_refs(parsed: &depot::Depot, keys: &BTreeSet<u64>) -> Result<BTreeSet<[u8; 16]>, Box<dyn Error>> {
+    let blocks: BTreeSet<usize> = parsed.entries.iter()
+        .filter(|(key, _)| keys.contains(key))
+        .map(|(_, block)| *block)
+        .collect();
+    let mut out = BTreeSet::new();
+    for block_index in blocks {
+        let block = parsed.blocks.get(block_index)
+            .ok_or_else(|| format!("ShaderBlockDepot entry names missing block {block_index}"))?;
+        for param in depot::params(&block.data)? {
+            if let Some(value) = param.texture_ref(&block.data) {
+                let guid: [u8; 16] = value.get(17..33)
+                    .ok_or("ShaderBlockDepot texture reference is shorter than 33 bytes")?
+                    .try_into()?;
+                if !is_zero_guid(&guid) {
+                    out.insert(guid);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn ebx_node_id(guid: &[u8; 16]) -> String {
@@ -1658,6 +1717,7 @@ impl GraphBuilder<'_, '_> {
         node.label = resource.name.clone();
         node.properties.insert("decoded_size".to_owned(), resource.bytes.len().to_string());
         node.properties.insert("manifest_locations".to_owned(), locations.len().to_string());
+        let mut material_keys: Option<BTreeSet<u64>> = None;
 
         if resource.rtype == TEXTURE {
             match texture::read(&resource.bytes) {
@@ -1698,6 +1758,16 @@ impl GraphBuilder<'_, '_> {
                     if !materials.is_empty() {
                         node.properties.insert("materials".to_owned(), materials.into_iter().collect::<Vec<_>>().join("; "));
                     }
+                    // Each section names a shader material key. The game draws it through the
+                    // global program/texture-set lookups and a ShaderBlockDepot entry for that key.
+                    let keys: BTreeSet<u64> = mesh.lods.iter()
+                        .flat_map(|lod| lod.sections.iter().map(|section| section.key))
+                        .collect();
+                    node.properties.insert(
+                        "material_keys".to_owned(),
+                        keys.iter().map(|key| format!("{key:#018x}")).collect::<Vec<_>>().join(";"),
+                    );
+                    material_keys = Some(keys);
                     for (lod_index, lod) in mesh.lods.iter().enumerate() {
                         let lod_label = format!(
                             "LOD {lod_index} ({} verts, {} index bytes, {} vertex bytes)",
@@ -1722,7 +1792,135 @@ impl GraphBuilder<'_, '_> {
         } else {
             node.properties.insert("resource_kind".to_owned(), "unparsed_resource".to_owned());
         }
-        self.nodes.insert(id, node);
+        self.nodes.insert(id.clone(), node);
+        if let Some(keys) = material_keys {
+            self.add_material_depots(&id, &locations, &keys, depth + 1);
+        }
+    }
+
+    fn depot_rids_in_bundle(&mut self, toc: &str, bundle: &str) -> Vec<u64> {
+        if self.depots_by_bundle.is_none() {
+            let mut map: HashMap<(String, String), Vec<u64>> = HashMap::new();
+            for (rid, rows) in &self.index.by_resource_id {
+                for row in rows.iter().filter(|row| row.entry.resource_type == Some(depot::RTYPE)) {
+                    map.entry((row.entry.toc.to_ascii_lowercase(), row.entry.bundle.to_ascii_lowercase()))
+                        .or_default()
+                        .push(*rid);
+                }
+            }
+            for rids in map.values_mut() {
+                rids.sort_unstable();
+                rids.dedup();
+            }
+            self.depots_by_bundle = Some(map);
+        }
+        self.depots_by_bundle.as_ref()
+            .and_then(|map| map.get(&(toc.to_ascii_lowercase(), bundle.to_ascii_lowercase())))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Follows a MeshSet's section material keys to the ShaderBlockDepot entries in the MeshSet's own
+    /// bundle(s). Only the depots that supply one of the keys become graph nodes.
+    fn add_material_depots(
+        &mut self,
+        mesh_id: &str,
+        mesh_locations: &[LocatedAsset],
+        keys: &BTreeSet<u64>,
+        depth: usize,
+    ) {
+        let bundles: BTreeSet<(String, String)> = mesh_locations.iter()
+            .map(|location| (location.entry.toc.clone(), location.entry.bundle.clone()))
+            .collect();
+        let mut supplied_keys = BTreeSet::new();
+        for (toc, bundle) in &bundles {
+            for rid in self.depot_rids_in_bundle(toc, bundle) {
+                let resource = match self.source.resource(toc, bundle, rid) {
+                    Ok(resource) => resource,
+                    Err(error) => {
+                        self.diagnostics.push(format!("ShaderBlockDepot {rid:#018x} in {bundle} could not be read: {error}"));
+                        continue;
+                    }
+                };
+                let parsed = match depot::read(&resource.bytes, &resource.meta) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        self.diagnostics.push(format!("ShaderBlockDepot {} could not be parsed: {error}", resource.name));
+                        continue;
+                    }
+                };
+                let supplied: BTreeSet<u64> = parsed.entries.iter()
+                    .map(|(key, _)| *key)
+                    .filter(|key| keys.contains(key))
+                    .collect();
+                if supplied.is_empty() {
+                    continue;
+                }
+                let id = resource_node_id(depot::RTYPE, rid);
+                if !self.nodes.contains_key(&id) {
+                    let locations: Vec<LocatedAsset> = self.index.by_resource_id.get(&rid)
+                        .into_iter()
+                        .flatten()
+                        .filter(|row| row.entry.resource_type == Some(depot::RTYPE))
+                        .cloned()
+                        .collect();
+                    let mut properties = BTreeMap::new();
+                    properties.insert("resource_kind".to_owned(), "ShaderBlockDepot".to_owned());
+                    properties.insert("decoded_size".to_owned(), resource.bytes.len().to_string());
+                    properties.insert("depot_version".to_owned(), parsed.version.to_string());
+                    properties.insert("entry_count".to_owned(), parsed.entries.len().to_string());
+                    match depot_texture_refs(&parsed, &supplied) {
+                        Ok(textures) => {
+                            let names: Vec<String> = textures.iter().map(|guid| {
+                                let name = self.index.guid_names.get(guid).unwrap_or("<unknown EBX>");
+                                format!("{name} [{}]", guid_text(guid))
+                            }).collect();
+                            properties.insert("texture_references".to_owned(), names.join("; "));
+                        }
+                        Err(error) => {
+                            properties.insert("texture_reference_error".to_owned(), error.to_string());
+                        }
+                    }
+                    let _ = self.insert_node(GraphNode {
+                        id: id.clone(),
+                        kind: "resource".to_owned(),
+                        label: resource.name.clone(),
+                        status: "present".to_owned(),
+                        depth,
+                        path: Some(resource.name.clone()),
+                        root_type: None,
+                        instance_type: None,
+                        file_guid: None,
+                        instance_guid: None,
+                        resource_id: Some(format!("{rid:#018x}")),
+                        resource_type: Some(format!("{:#010x}", depot::RTYPE)),
+                        chunk_guid: None,
+                        locations: graph_locations(&locations),
+                        properties,
+                    });
+                }
+                let key_text: Vec<String> = supplied.iter().map(|key| format!("{key:#018x}")).collect();
+                self.add_edge(
+                    mesh_id,
+                    &id,
+                    "MaterialDepot",
+                    format!("{} material key(s)", supplied.len()),
+                    Some(key_text.join(";")),
+                    "direct",
+                );
+                supplied_keys.extend(supplied);
+            }
+        }
+        let missing: Vec<String> = keys.difference(&supplied_keys).map(|key| format!("{key:#018x}")).collect();
+        if !missing.is_empty() {
+            if let Some(node) = self.nodes.get_mut(mesh_id) {
+                node.properties.insert("material_keys_without_depot".to_owned(), missing.join(";"));
+            }
+            self.diagnostics.push(format!(
+                "MeshSet {mesh_id} has material key(s) {} with no ShaderBlockDepot entry in its own bundle(s)",
+                missing.join(", "),
+            ));
+        }
     }
 
     fn add_import_edges(&mut self, pending: &PendingDocument, source_id: &str) -> Result<(), Box<dyn Error>> {
@@ -1832,7 +2030,7 @@ impl GraphBuilder<'_, '_> {
                 }
 
                 if candidates.len() == 1 {
-                    let (rid, _) = candidates.into_iter().next().unwrap();
+                    let (rid, mesh_location) = candidates.into_iter().next().unwrap();
                     self.add_resource(source_id, rid, child_depth);
                     let target_id = resource_node_id(MESHSET, rid);
                     self.add_edge(
@@ -1843,6 +2041,49 @@ impl GraphBuilder<'_, '_> {
                         Some(path.asset_name.clone()),
                         if exact_match { "exact_meshset_path" } else { "unique_meshset_filename" },
                     );
+
+                    // The game reaches a mesh through two EBX documents of the same name family, which no EBX
+                    // references back to the MeshSet: the SkinnedMeshAsset named like the MeshSet (it holds
+                    // `MeshSetResource`) and the ObjectBlueprint named like it without `_mesh` (its
+                    // MeshProxyEntityData points at the asset). The bundle-reference table registers the
+                    // blueprint's name. Observed in ReSkate's busenitzpro bundle and the source's kader bundle;
+                    // a carried MeshSet without them is never found and equipping the item crashes. Exact names only.
+                    let mesh_name = mesh_location.entry.name.to_ascii_lowercase();
+                    let mut family = vec![("MeshAsset", mesh_name.clone())];
+                    if let Some(stem) = mesh_name.strip_suffix("_mesh") {
+                        family.push(("MeshBlueprint", stem.to_owned()));
+                        // The MeshVariationDatabase listing the mesh's materials (a Studio-built mod adds one per
+                        // mesh, named `..._variation_N`; in the source it is the bundle's own database).
+                        family.push((
+                            "MeshVariationDb",
+                            format!("{stem}_cas_main_bundlereftable/meshvariationdb_win32"),
+                        ));
+                    }
+                    for (role, name) in family {
+                        let Some(locations) = self.index.by_name.get(&name).cloned() else { continue };
+                        for location in locations {
+                            if location.entry.kind != Kind::Ebx { continue; }
+                            let Ok(size) = usize::try_from(location.entry.size) else { continue };
+                            let Ok(bytes) = self.source.payload(location.entry.file, size) else { continue };
+                            let Ok(document) = ebx::read(&bytes) else { continue };
+                            if !matches!(
+                                document.root_type.as_str(),
+                                "SkinnedMeshAsset" | "ObjectBlueprint" | "MeshVariationDatabase"
+                            ) { continue; }
+                            self.document_cache.insert(document.file_guid, (location.clone(), document.clone()));
+                            let family_id = self.document_node(&location, &document, child_depth + 1);
+                            self.add_edge(
+                                &target_id,
+                                &family_id,
+                                role,
+                                format!("{role} of the MeshSet"),
+                                Some(name.clone()),
+                                "mesh_family_exact_name",
+                            );
+                            self.queue_document(location, document, child_depth + 1);
+                            break;
+                        }
+                    }
                 } else {
                     let missing_id = format!("missing:assetpath:{}:{path_index}", source_id);
                     let reason = if candidates.is_empty() {
@@ -2094,6 +2335,7 @@ fn build_dependency_graph(
         max_nodes,
         omitted_nodes: 0,
         diagnostics: Vec::new(),
+        depots_by_bundle: None,
     };
     builder.build(
         LocatedAsset { entry: root.entry.clone() },
@@ -2488,6 +2730,12 @@ fn compare_source_graph(
                     comparison.status = "ebx_without_resolved_path".to_owned();
                 }
             }
+            "resource" if is_depot_node(node) => {
+                comparison.status = "shader_block_depot_handled_by_material_key_step".to_owned();
+                comparison.notes.push(
+                    "ShaderBlockDepot reached through MeshSet material keys. If the MeshSet is reused from ReSkate, ReSkate's own depot serves it; if the MeshSet is carried, only the entries for its keys are packaged (see material_keys_report.txt).".to_owned(),
+                );
+            }
             "resource" => {
                 let source_type = node.resource_type.as_deref().unwrap_or("");
                 let candidate_ids: BTreeSet<u64> = reskate_index.by_resource_id.iter()
@@ -2813,11 +3061,12 @@ fn graph_asset_to_project(
     node: &GraphNode,
     item_path: &str,
     donor_item: &str,
-    donor_bundle: &str,
+    routing: &BundleRouting,
     donor_superbundle: &str,
     resource_remaps: &BTreeMap<u64, u64>,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
     let links = outgoing_links(graph, &node.id);
+    let donor_bundle = routing.bundle_for(&node.id);
     match node.kind.as_str() {
         "ebx" => {
             let Some(path) = node.path.as_deref() else { return Ok(None) };
@@ -2852,6 +3101,25 @@ fn graph_asset_to_project(
                         usize::try_from(existing.entry.size)?,
                     )?;
                     if existing_data == data {
+                        return Ok(None);
+                    }
+                }
+                // The same document (same file GUID) exists in ReSkate but its bytes differ from the source's.
+                // Overriding a game document with a different build's version can break every cosmetic that
+                // uses it (a newer type layout, for example), so ReSkate's copy is kept and the difference
+                // is reported for review.
+                for existing in &existing_locations {
+                    let existing_data = reskate.payload(
+                        existing.entry.file,
+                        usize::try_from(existing.entry.size)?,
+                    )?;
+                    if ebx::read_file_guid(&existing_data).ok() == Some(document.file_guid) {
+                        let note = format!(
+                            "{path}: ReSkate's copy differs from the source's ({}); ReSkate's copy was kept",
+                            describe_ebx_difference(&document, &existing_data),
+                        );
+                        println!("Kept ReSkate document: {note}");
+                        KEPT_DIFFERENT.with(|list| list.borrow_mut().push(note));
                         return Ok(None);
                     }
                 }
@@ -2919,7 +3187,52 @@ fn graph_asset_to_project(
                 // resolved ReSkate resource by asset name and type.
                 return Ok(None);
             }
-            let resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
+            if resource_type == depot::RTYPE {
+                // Packaged by attach_material_depots, only for carried MeshSets.
+                return Ok(None);
+            }
+            let mut resource = source.resource(&location.entry.toc, &location.entry.bundle, rid)?;
+            // DIAGNOSTIC (not a pipeline feature): DIAG_DONOR_MESH=<ReSkate MeshSet name> rewrites a carried MeshSet's
+            // section material keys to that donor mesh's keys (same LOD and section layout required), to tell a
+            // problem with the source mesh's shader state from every other cause of a wrong-looking cosmetic.
+            if resource_type == MESHSET {
+                if let Ok(donor_name) = env::var("DIAG_DONOR_MESH") {
+                    let donor = reskate_index.by_resource_id.values().flatten()
+                        .find(|row| row.entry.resource_type == Some(MESHSET)
+                            && row.entry.name.eq_ignore_ascii_case(&donor_name))
+                        .ok_or("DIAG_DONOR_MESH: donor MeshSet not found in ReSkate")?;
+                    let donor_rid = donor.entry.resource_id.ok_or("DIAG_DONOR_MESH: donor has no resource id")?;
+                    let donor_res = reskate.resource(&donor.entry.toc, &donor.entry.bundle, donor_rid)?;
+                    let donor_mesh = meshset::read_resource(&donor_res.bytes, &donor_res.meta)?;
+                    let mut mesh = meshset::read_resource(&resource.bytes, &resource.meta)?;
+                    if mesh.lods.len() != donor_mesh.lods.len() {
+                        return Err("DIAG_DONOR_MESH: LOD counts differ".into());
+                    }
+                    for (lod, donor_lod) in mesh.lods.iter_mut().zip(&donor_mesh.lods) {
+                        if lod.sections.len() != donor_lod.sections.len() {
+                            return Err("DIAG_DONOR_MESH: section counts differ".into());
+                        }
+                        for (section, donor_section) in lod.sections.iter_mut().zip(&donor_lod.sections) {
+                            section.key = donor_section.key;
+                        }
+                    }
+                    let (bytes, meta) = meshset::write(&mesh)?;
+                    resource.bytes = bytes;
+                    resource.meta = meta;
+                    println!("DIAGNOSTIC: MeshSet {} now uses the material keys of {donor_name}", resource.name);
+                }
+            }
+            if resource_type == TEXTURE {
+                // The first two header words are offsets into the chunk as the source build compressed it, for
+                // streaming single mips. The mod's chunk is recompressed when it is built, so they no longer point at
+                // a block boundary; ReSkate Studio writes 0 for both in every texture it adds (Observed in a Studio
+                // project), and so do we.
+                let mut header = texture::read(&resource.bytes)?;
+                if header.mip_block_offsets != [0, 0] {
+                    header.mip_block_offsets = [0, 0];
+                    resource.bytes = texture::write(&header)?;
+                }
+            }
             let user_data = if resource_type == TEXTURE {
                 "reskate-cosmetic-texture:v1".to_owned()
             } else {
@@ -2970,9 +3283,27 @@ fn graph_asset_to_project(
             // entry only exists to make TOC-only chunks discoverable; when a chunk
             // also has a normal bundle entry, using the synthetic entry loses its
             // manifest logical offset, logical size, and first-mip metadata.
-            let location = locations.iter().find(|row| row.entry.index != usize::MAX)
-                .or_else(|| locations.iter().find(|row| row.entry.index == usize::MAX))
-                .ok_or_else(|| format!("Source chunk {guid} has no location"))?;
+            let is_texture_chunk = graph.edges.iter()
+                .filter(|edge| edge.to == node.id)
+                .filter_map(|edge| graph.nodes.iter().find(|parent| parent.id == edge.from))
+                .any(|parent| {
+                    parent.kind == "resource"
+                        && parent.resource_type.as_deref()
+                            .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                            == Some(TEXTURE)
+                });
+            // A streamed texture's bundle manifest may hold only a tail of its chunk (logical
+            // offset > 0, first mip > 0). Studio's compile-mod refuses such a texture
+            // ("Texture resident mip range is truncated") and the costume writers add whole
+            // chunks, so a texture chunk is taken whole from the TOC chunk table when that
+            // holds more than the manifest row.
+            let manifest_row = locations.iter().find(|row| row.entry.index != usize::MAX);
+            let whole_row = locations.iter().find(|row| row.entry.index == usize::MAX);
+            let location = match (is_texture_chunk, manifest_row, whole_row) {
+                (true, Some(manifest), Some(whole)) if whole.entry.size > manifest.entry.size => whole,
+                _ => manifest_row.or(whole_row)
+                    .ok_or_else(|| format!("Source chunk {guid} has no location"))?,
+            };
             let data = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
             // Chunk GUIDs are global. An identical chunk in any ReSkate TOC
             // already satisfies this dependency; do not duplicate it into the donor bundle.
@@ -2991,15 +3322,6 @@ fn graph_asset_to_project(
                     return Ok(None);
                 }
             }
-            let is_texture_chunk = graph.edges.iter()
-                .filter(|edge| edge.to == node.id)
-                .filter_map(|edge| graph.nodes.iter().find(|parent| parent.id == edge.from))
-                .any(|parent| {
-                    parent.kind == "resource"
-                        && parent.resource_type.as_deref()
-                            .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
-                            == Some(TEXTURE)
-                });
             let is_mesh_chunk = graph.edges.iter().any(|edge| edge.to == node.id && edge.kind == "MeshGeometryChunk");
             let user_data = if is_mesh_chunk {
                 "reskate-cosmetic-mesh-chunk:v1".to_owned()
@@ -3041,7 +3363,9 @@ fn graph_asset_to_project(
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            if bundles.is_empty() {
+            // A thumbnail (item-group) chunk carries no common bundle, as in Studio's own builds; presets' and
+            // meshes' chunks join the bundle of the group they belong to.
+            if bundles.is_empty() && routing.role_of(&node.id) != BundleRole::Item {
                 bundles.push(donor_bundle.to_owned());
             }
             // Even when a chunk GUID exists elsewhere, make it available to
@@ -3282,8 +3606,7 @@ fn merge_bundle_ref_table(
     base_meta: &[u8],
     source_data: &[u8],
     source_meta: &[u8],
-    required_presets: &[String],
-    target_bundle_name: &str,
+    required_presets: &[(String, String, bool)],
     allow_reassign_existing: bool,
 ) -> Result<(Vec<u8>, Vec<u8>, usize), Box<dyn Error>> {
     let base = parse_bundle_ref_table(base_data, base_meta)?;
@@ -3313,34 +3636,57 @@ fn merge_bundle_ref_table(
     let mut unique_required = BTreeSet::new();
     let mut expected_assignments = BTreeMap::new();
 
-    let bundle_key = normalize_bundle_name(target_bundle_name);
-    if bundle_key.is_empty() {
-        return Err("The selected ReSkate donor bundle name is empty.".into());
+    // Every registration goes to a bundle ReSkate's table already names: Studio never adds bundle names. Only the
+    // table-copy path (no ReSkate table) may create one.
+    // The table names an on-demand bundle by its content path: the bundle
+    // `win32/<path>_cas_main_bundlereftable` is `<path>` there (observed in ReSkate's table and in
+    // Studio-built mods).
+    fn table_bundle_name(bundle: &str) -> String {
+        let name = bundle.replace(char::from(92u8), "/");
+        let name = name.strip_prefix("win32/").unwrap_or(&name);
+        name.strip_suffix("_cas_main_bundlereftable").unwrap_or(name).to_owned()
     }
-    let target_bundle = if let Some(index) = target_bundle_indices.get(&bundle_key) {
-        *index
-    } else {
-        let token = append_bundle_ref_path(&mut pool, base.pool, base.bundles, target_bundle_name)?;
+    let mut target_for = |name: &str, bundle_names: &mut Vec<String>, bundle_bytes: &mut Vec<u8>, pool: &mut Vec<u8>, bundle_count: &mut u32| -> Result<u32, Box<dyn Error>> {
+        let key = normalize_bundle_name(name);
+        if key.is_empty() {
+            return Err("A bundle-reference registration names an empty bundle.".into());
+        }
+        if let Some(index) = target_bundle_indices.get(&key) {
+            return Ok(*index);
+        }
+        let short = normalize_bundle_name(&table_bundle_name(name));
+        if let Some(index) = target_bundle_indices.get(&short) {
+            return Ok(*index);
+        }
+        if !allow_reassign_existing {
+            return Err(format!(
+                "Bundle {name} is not in ReSkate's bundle-reference table; Studio registers cosmetics only in bundles the table already names."
+            ).into());
+        }
+        let token = append_bundle_ref_path(pool, base.pool, base.bundles, name)?;
         bundle_bytes.extend_from_slice(&token.to_le_bytes());
         bundle_bytes.extend_from_slice(&0u32.to_le_bytes());
-        let index = bundle_count;
-        bundle_count = bundle_count.checked_add(1)
-            .ok_or("Bundle-reference bundle count overflow")?;
-        bundle_names.push(target_bundle_name.to_owned());
-        target_bundle_indices.insert(bundle_key, index);
-        index
+        let index = *bundle_count;
+        *bundle_count = bundle_count.checked_add(1).ok_or("Bundle-reference bundle count overflow")?;
+        bundle_names.push(name.to_owned());
+        target_bundle_indices.insert(key, index);
+        Ok(index)
     };
 
-    for path in required_presets {
+    for (path, target_bundle_name, require_source) in required_presets {
         if !unique_required.insert(path.clone()) { continue; }
+        let target_bundle = target_for(target_bundle_name, &mut bundle_names, &mut bundle_bytes, &mut pool, &mut bundle_count)?;
 
-        // The source table proves that this is a registered appearance preset.
-        let source_index = *source.presets.get(path)
-            .ok_or_else(|| format!("Source BundleRefTableResource has no registration for appearance preset {path}"))?;
-        let source_bundle_name = source.bundle_names.get(source_index as usize)
-            .ok_or_else(|| format!("Source preset {path} refers to invalid bundle index {source_index}."))?;
-        if source_bundle_name.is_empty() {
-            return Err(format!("Source preset {path} is assigned to the null bundle.").into());
+        // The source table proves that this is a registered appearance preset. A mesh path is registered by the
+        // item's AssetName alone, so the source table need not hold it.
+        if *require_source {
+            let source_index = *source.presets.get(path)
+                .ok_or_else(|| format!("Source BundleRefTableResource has no registration for appearance preset {path}"))?;
+            let source_bundle_name = source.bundle_names.get(source_index as usize)
+                .ok_or_else(|| format!("Source preset {path} refers to invalid bundle index {source_index}."))?;
+            if source_bundle_name.is_empty() {
+                return Err(format!("Source preset {path} is assigned to the null bundle.").into());
+            }
         }
         if let Some(existing_bundle) = base.presets.get(path).copied() {
             if !allow_reassign_existing {
@@ -3779,21 +4125,43 @@ fn build_bundle_ref_table_project_asset(
     reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
     graph: &DependencyGraph,
-    donor_bundle: &str,
+    routing: &BundleRouting,
 ) -> Result<Option<ProjectAsset>, Box<dyn Error>> {
-    // The item graph can contain both appearance presets (AssetTypeId 3)
-    // and DingoMorphPreset assets (AssetTypeId 1). Both use the shared
-    // cas_main_bundlereftable lookup and must be registered with a bundle.
-    let mut presets: Vec<String> = graph.nodes.iter()
-        .filter(|node| matches!(
-            node.root_type.as_deref(),
-            Some("AppearanceShaderExpressionPreset" | "DingoMorphPreset")
-        ))
-        .filter_map(|node| node.path.clone())
+    // The item's AssetPaths name appearance presets (AssetTypeId 3), morph presets (1) and geometry (2). All use
+    // the shared cas_main_bundlereftable lookup. Like Studio, register each against the donor's existing bundle
+    // for its group: presets in the donor's preset bundle, morph presets and meshes in its mesh bundle.
+    let mut registrations: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    for node in &graph.nodes {
+        let bundle = match node.root_type.as_deref() {
+            Some("AppearanceShaderExpressionPreset") => &routing.preset,
+            Some("DingoMorphPreset") => &routing.mesh,
+            _ => continue,
+        };
+        if let Some(path) = node.path.clone() {
+            registrations.insert(path, (bundle.clone(), true));
+        }
+    }
+    for edge in graph.edges.iter().filter(|edge| edge.from == graph.root && edge.kind == "AssetPath") {
+        let Some(target) = graph.nodes.iter().find(|node| node.id == edge.to) else { continue };
+        let is_mesh = target.resource_type.as_deref()
+            .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+            == Some(MESHSET);
+        if is_mesh {
+            // The item's AssetName is only the file name; the table registers the MeshSet's full path without its
+            // `_mesh` suffix (ReSkate's own row for the busenitzpro sneaker is
+            // `.../busenitzpro/2025/adidas_sneaker_busenitzpro`, Observed in its cas_main_bundlereftable).
+            if let Some(path) = target.path.clone() {
+                let path = path.replace(char::from(92u8), "/").to_ascii_lowercase();
+                let path = path.strip_suffix("_mesh").map(str::to_owned).unwrap_or(path);
+                registrations.insert(path, (routing.mesh.clone(), false));
+            }
+        }
+    }
+    let presets: Vec<(String, String, bool)> = registrations.into_iter()
+        .map(|(path, (bundle, require_source))| (path, bundle, require_source))
         .collect();
-    presets.sort();
-    presets.dedup();
     if presets.is_empty() { return Ok(None); }
+    let donor_bundle = routing.item.as_str();
 
     let (source_location, source_data, source_meta) =
         find_bundle_ref_table_resource(source, source_index)?;
@@ -3801,7 +4169,7 @@ fn build_bundle_ref_table_project_asset(
         find_bundle_ref_table_resource_optional(reskate, reskate_index)? {
         let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
             &reskate_data, &reskate_meta, &source_data, &source_meta,
-            &presets, donor_bundle, false,
+            &presets, false,
         )?;
         let rid = reskate_location.entry.resource_id
             .ok_or("ReSkate bundle-reference table has no resource ID")?;
@@ -3819,7 +4187,7 @@ fn build_bundle_ref_table_project_asset(
             id: [0; 16],
             bundles,
             superbundles: Vec::new(),
-            links: presets,
+            links: presets.iter().map(|(path, _, _)| path.clone()).collect(),
             range_start: 0,
             range_end: 0,
             logical_offset: 0,
@@ -3838,7 +4206,7 @@ fn build_bundle_ref_table_project_asset(
     // bundle, retaining every other source registration as stored.
     let (merged_data, merged_meta, _added) = merge_bundle_ref_table(
         &source_data, &source_meta, &source_data, &source_meta,
-        &presets, donor_bundle, true,
+        &presets, true,
     )?;
     let rid = source_location.entry.resource_id
         .ok_or("Source bundle-reference table has no resource ID")?;
@@ -3864,7 +4232,7 @@ fn build_bundle_ref_table_project_asset(
         id: [0; 16],
         bundles,
         superbundles: Vec::new(),
-        links: presets,
+        links: presets.iter().map(|(path, _, _)| path.clone()).collect(),
         range_start: 0,
         range_end: 0,
         logical_offset: 0,
@@ -3885,6 +4253,11 @@ fn resolve_reskate_resource_remaps(
     let mut remaps = BTreeMap::new();
 
     for node in graph.nodes.iter().filter(|node| node.kind == "resource" && node.status == "present") {
+        // ShaderBlockDepots are not referenced by EBX resource IDs; the material-key step
+        // packages only the entries a carried MeshSet needs.
+        if is_depot_node(node) {
+            continue;
+        }
         let source_id = node.resource_id.as_deref()
             .ok_or_else(|| format!("Resource node {} has no resource ID.", node.id))?
             .trim_start_matches("0x");
@@ -3963,19 +4336,600 @@ fn resolve_reskate_resource_remaps(
     Ok(remaps)
 }
 
-fn build_project_assets(
+/// Where a source graph node's assets live in the cosmetic's bundle layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BundleRole {
+    /// Item, thumbnails, collection: the donor item's own bundle (`cas_main_sharedbundle`).
+    Item,
+    /// Appearance presets and what only they reach: the donor's preset bundle (`<donor>_ap_cas_main_bundlereftable`).
+    Preset,
+    /// MeshSet, morph preset, geometry, depots: the donor's mesh bundle (`<donor mesh or dmpreset>_cas_main_bundlereftable`).
+    Mesh,
+}
+
+/// Studio adds a cosmetic's presets and meshes to the donor's own on-demand bundles, not to the item bundle, and
+/// registers their paths against those bundles in `cas_main_bundlereftable` without creating new bundle names
+/// (observed on a Studio-built mod, Extilo-Cropped_Hoodie_Collection: 42 added rows, all in two existing donor bundles,
+/// bundle list identical to ReSkate's).
+struct BundleRouting {
+    item: String,
+    preset: String,
+    mesh: String,
+    roles: HashMap<String, BundleRole>,
+    force: Option<BundleRole>,
+}
+
+impl BundleRouting {
+    fn role_of(&self, node_id: &str) -> BundleRole {
+        self.force.or_else(|| self.roles.get(node_id).copied()).unwrap_or(BundleRole::Item)
+    }
+
+    fn bundle_for_role(&self, role: BundleRole) -> &str {
+        match role {
+            BundleRole::Item => &self.item,
+            BundleRole::Preset => &self.preset,
+            BundleRole::Mesh => &self.mesh,
+        }
+    }
+
+    fn bundle_for(&self, node_id: &str) -> &str {
+        self.bundle_for_role(self.role_of(node_id))
+    }
+
+    /// The same routing with every node placed in `role` (used for depot-only textures).
+    fn forced(&self, role: BundleRole) -> BundleRouting {
+        BundleRouting {
+            item: self.item.clone(),
+            preset: self.preset.clone(),
+            mesh: self.mesh.clone(),
+            roles: HashMap::new(),
+            force: Some(role),
+        }
+    }
+}
+
+/// The group each node of `graph` belongs to: what the item's `AssetPaths` presets reach is `Preset`, what its
+/// morph presets and MeshSets reach is `Mesh`; everything else (thumbnails, collection) is `Item`. A node reached by
+/// both groups is `Mesh`.
+fn compute_bundle_roles(graph: &DependencyGraph) -> HashMap<String, BundleRole> {
+    let nodes: HashMap<&str, &GraphNode> = graph.nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &graph.edges {
+        children.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
+    }
+    let mut roles: HashMap<String, BundleRole> = HashMap::new();
+    for (wanted, is_mesh_group) in [(BundleRole::Mesh, true), (BundleRole::Preset, false)] {
+        let mut queue: VecDeque<&str> = VecDeque::new();
+        for edge in graph.edges.iter().filter(|edge| edge.from == graph.root && edge.kind == "AssetPath") {
+            let Some(node) = nodes.get(edge.to.as_str()) else { continue };
+            let mesh_group = node.root_type.as_deref() == Some("DingoMorphPreset")
+                || node.resource_type.as_deref()
+                    .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                    == Some(MESHSET);
+            let preset_group = node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset");
+            if (is_mesh_group && mesh_group) || (!is_mesh_group && preset_group) {
+                queue.push_back(edge.to.as_str());
+            }
+        }
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        while let Some(id) = queue.pop_front() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if !is_mesh_group && roles.contains_key(id) {
+                // A node the mesh group already claimed stays in the mesh group.
+                continue;
+            }
+            roles.insert(id.to_owned(), wanted);
+            for child in children.get(id).into_iter().flatten() {
+                queue.push_back(child);
+            }
+        }
+    }
+    roles
+}
+
+/// The bundle of the first node of `graph` reached from its root by an `AssetPath` edge for which `wanted` holds.
+fn donor_group_bundle(graph: &DependencyGraph, wanted: impl Fn(&GraphNode) -> bool) -> Option<String> {
+    for edge in graph.edges.iter().filter(|edge| edge.from == graph.root && edge.kind == "AssetPath") {
+        let node = graph.nodes.iter().find(|node| node.id == edge.to)?;
+        if wanted(node) {
+            if let Some(location) = node.locations.first() {
+                return Some(location.bundle.clone());
+            }
+        }
+    }
+    None
+}
+
+thread_local! {
+    /// Documents ReSkate already holds under the same name and file GUID whose bytes differ from the source's.
+    static KEPT_DIFFERENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A short reason two versions of one EBX document differ: type layout, values, or only bytes.
+fn describe_ebx_difference(source: &Document, reskate_bytes: &[u8]) -> String {
+    let Ok(other) = ebx::read(reskate_bytes) else { return "ReSkate's copy does not parse".to_owned() };
+    let layout = |document: &Document| {
+        let mut types: Vec<_> = document.types.iter().map(|t| (t.name.clone(), t.guid, t.signature)).collect();
+        types.sort();
+        types
+    };
+    if layout(source) != layout(&other) {
+        let theirs = layout(&other);
+        let changed: Vec<String> = layout(source).into_iter()
+            .filter(|t| !theirs.contains(t))
+            .map(|t| t.0)
+            .collect();
+        return format!("type layout differs: {}", changed.join(", "));
+    }
+    let same_values = source.instances.len() == other.instances.len()
+        && source.instances.iter().zip(&other.instances)
+            .all(|(a, b)| a.guid == b.guid && a.object == b.object);
+    if same_values { "same values, different bytes".to_owned() } else { "values differ".to_owned() }
+}
+
+fn is_depot_node(node: &GraphNode) -> bool {
+    node.resource_type.as_deref()
+        .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+        == Some(depot::RTYPE)
+}
+
+struct TypedResource {
+    entry: Listed,
+    meta: [u8; 16],
+    bytes: Vec<u8>,
+}
+
+/// Every resource of `types` in an installation, each (type, ID) read once. Each TOC holding one is listed once.
+fn read_typed_resources(
+    src: &Source<'_>,
+    index: &GlobalAssetIndex,
+    types: &[u32],
+) -> Result<Vec<TypedResource>, Box<dyn Error>> {
+    let tocs: BTreeSet<String> = index.by_resource_id.values()
+        .flatten()
+        .filter(|row| row.entry.resource_type.is_some_and(|kind| types.contains(&kind)))
+        .map(|row| row.entry.toc.clone())
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for toc in tocs {
+        let listing = src.listing(&toc)?;
+        for bundle in &listing.bundles {
+            for (i, asset) in bundle.manifest.res.iter().enumerate() {
+                if !types.contains(&asset.rtype) || !seen.insert((asset.rtype, asset.rid)) {
+                    continue;
+                }
+                let entry = bundle.resource(i)
+                    .ok_or_else(|| format!("{} resource {i} has no file in its bundle", bundle.name))?;
+                let bytes = src.payload(entry.file, usize::try_from(entry.size)?)?;
+                out.push(TypedResource { entry, meta: asset.rmeta, bytes });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The entries of `keys` from `d`, with only the blocks they use, in `d`'s order.
+fn subset_depot(d: &depot::Depot, keys: &BTreeSet<u64>) -> Result<depot::Depot, Box<dyn Error>> {
+    let mut blocks = Vec::new();
+    let mut remap = BTreeMap::new();
+    let mut entries = Vec::new();
+    for (key, block) in &d.entries {
+        if !keys.contains(key) {
+            continue;
+        }
+        let new_block = match remap.get(block) {
+            Some(index) => *index,
+            None => {
+                blocks.push(d.blocks.get(*block)
+                    .ok_or_else(|| format!("ShaderBlockDepot entry names missing block {block}"))?
+                    .clone());
+                remap.insert(*block, blocks.len() - 1);
+                blocks.len() - 1
+            }
+        };
+        entries.push((*key, new_block));
+    }
+    Ok(depot::Depot { head: d.head, version: d.version, entries, blocks })
+}
+
+fn entries_sorted(d: &depot::Depot) -> bool {
+    d.entries.windows(2).all(|pair| pair[0].0 < pair[1].0)
+}
+
+/// Checks every material key of every carried MeshSet against ReSkate and packages the
+/// ShaderBlockDepot entries ReSkate lacks.
+///
+/// A key needs a program-lookup row and a streamable-texture-set row (global tables a cosmetic
+/// cannot extend) and a ShaderBlockDepot entry (stored per cosmetic bundle, so it can be carried).
+/// Missing global rows, a missing depot entry, an unknown depot version or a depot texture the
+/// project and ReSkate both lack stop project generation. Writes `report_path` in every case.
+/// Moves a project texture (its EBX, its Texture resource and the resource's pixel chunk) into `bundle`.
+fn rehome_texture_to_bundle(assets: &mut [ProjectAsset], name: &str, bundle: &str) {
+    let mut chunk_ids: Vec<String> = Vec::new();
+    for asset in assets.iter_mut() {
+        if !asset.name.eq_ignore_ascii_case(name) { continue; }
+        if asset.kind == 1 || (asset.kind == 2 && asset.res_type == TEXTURE) {
+            asset.bundles = vec![bundle.to_owned()];
+        }
+        if asset.kind == 2 && asset.res_type == TEXTURE {
+            let mut meta = [0u8; 16];
+            if asset.res_meta.len() == 16 { meta.copy_from_slice(&asset.res_meta); }
+            if let Ok(header) = texture::read(&asset.data) {
+                let mut c = header.chunk;
+                c[0..4].reverse();
+                c[4..6].reverse();
+                c[6..8].reverse();
+                chunk_ids.push(c.iter().map(|b| format!("{b:02x}")).collect());
+            }
+            let _ = meta;
+        }
+    }
+    for asset in assets.iter_mut() {
+        if asset.kind == 3 && chunk_ids.contains(&asset.name.replace('-', "").to_ascii_lowercase()) {
+            asset.bundles = vec![bundle.to_owned()];
+        }
+    }
+}
+
+fn attach_material_depots(
+    assets: &mut Vec<ProjectAsset>,
     source: &Source<'_>,
     source_index: &GlobalAssetIndex,
     reskate: &Source<'_>,
     reskate_index: &GlobalAssetIndex,
     graph: &DependencyGraph,
-    collection_location: &LocatedAsset,
-    collection: &Document,
     item_path: &str,
     donor_item: &str,
-    donor_bundle: &str,
+    routing: &BundleRouting,
     donor_superbundle: &str,
-) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
+    report_path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let mut report = String::new();
+    let _ = writeln!(report, "Material key check");
+    let _ = writeln!(report, "==================");
+    let carried: Vec<usize> = assets.iter().enumerate()
+        .filter(|(_, asset)| asset.kind == 2 && asset.res_type == MESHSET)
+        .map(|(index, _)| index)
+        .collect();
+    if carried.is_empty() {
+        let _ = writeln!(report, "No MeshSet is carried: the cosmetic uses ReSkate's own MeshSets, whose material keys and ShaderBlockDepot entries ReSkate already holds.");
+        fs::write(report_path, report)?;
+        return Ok(());
+    }
+
+    println!("Reading ReSkate shader lookups and ShaderBlockDepots for the material-key check...");
+    let tables = read_typed_resources(
+        reskate, reskate_index, &[lookup::PROGRAM_LOOKUP, lookup::TEXTURE_LOOKUP, depot::RTYPE],
+    )?;
+    let mut programs = BTreeSet::new();
+    let mut texture_sets = BTreeSet::new();
+    let mut reskate_depot_keys = BTreeSet::new();
+    let mut reskate_depot_versions = BTreeSet::new();
+    let mut reskate_depots_by_name: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut reskate_depots: HashMap<u64, (String, depot::Depot)> = HashMap::new();
+    let (mut sorted_depots, mut unsorted_depots) = (0usize, 0usize);
+    for table in &tables {
+        let (Some(kind), Some(rid)) = (table.entry.resource_type, table.entry.resource_id) else { continue };
+        match kind {
+            lookup::PROGRAM_LOOKUP => {
+                programs.extend(lookup::read_programs(&table.bytes, &table.meta)
+                    .map_err(|error| format!("ReSkate program lookup {}: {error}", table.entry.name))?
+                    .rows.into_keys());
+            }
+            lookup::TEXTURE_LOOKUP => {
+                texture_sets.extend(lookup::read_texture_sets(&table.bytes)
+                    .map_err(|error| format!("ReSkate texture-set lookup {}: {error}", table.entry.name))?
+                    .into_iter().map(|(key, _)| key));
+            }
+            _ => {
+                let parsed = depot::read(&table.bytes, &table.meta)
+                    .map_err(|error| format!("ReSkate ShaderBlockDepot {}: {error}", table.entry.name))?;
+                if entries_sorted(&parsed) { sorted_depots += 1 } else { unsorted_depots += 1 }
+                reskate_depot_keys.extend(parsed.entries.iter().map(|(key, _)| *key));
+                reskate_depot_versions.insert(parsed.version);
+                reskate_depots_by_name.entry(table.entry.name.to_ascii_lowercase()).or_default().push(rid);
+                reskate_depots.insert(rid, (table.entry.name.clone(), parsed));
+            }
+        }
+    }
+    let _ = writeln!(
+        report,
+        "ReSkate: {} program-lookup keys, {} texture-set keys, {} ShaderBlockDepots ({} keys; versions {:?}; entries sorted by key in {sorted_depots}, not sorted in {unsorted_depots}).",
+        programs.len(), texture_sets.len(), reskate_depots.len(), reskate_depot_keys.len(), reskate_depot_versions,
+    );
+
+    let mut project_ebx: BTreeMap<[u8; 16], String> = assets.iter()
+        .filter(|asset| asset.kind == 1)
+        .map(|asset| (asset.id, asset.name.clone()))
+        .collect();
+    let mut source_depots: HashMap<u64, (String, depot::Depot)> = HashMap::new();
+    let mut blocked = Vec::new();
+    // source depot ID -> keys to carry from it, and the bundles of the MeshSets that need them
+    let mut needed: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    let mut needed_bundles: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+
+    for &asset_index in &carried {
+        let asset = &assets[asset_index];
+        let mesh = read_project_meshset(asset)?;
+        let mut keys: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+        for lod in &mesh.lods {
+            for section in &lod.sections {
+                keys.entry(section.key).or_default().insert(section.name.clone());
+            }
+        }
+        let mesh_node = graph.nodes.iter().find(|node| {
+            node.kind == "resource"
+                && node.resource_type.as_deref() == Some(format!("{MESHSET:#010x}").as_str())
+                && node.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(&asset.name))
+        });
+        let depot_rids: Vec<u64> = mesh_node.map(|mesh_node| {
+            graph.edges.iter()
+                .filter(|edge| edge.from == mesh_node.id && edge.kind == "MaterialDepot")
+                .filter_map(|edge| graph.nodes.iter().find(|node| node.id == edge.to))
+                .filter_map(|node| node.resource_id.as_deref())
+                .filter_map(|rid| u64::from_str_radix(rid.trim_start_matches("0x"), 16).ok())
+                .collect()
+        }).unwrap_or_default();
+        for rid in &depot_rids {
+            if source_depots.contains_key(rid) {
+                continue;
+            }
+            let location = source_index.by_resource_id.get(rid)
+                .and_then(|rows| rows.iter().find(|row| row.entry.resource_type == Some(depot::RTYPE)))
+                .ok_or_else(|| format!("Source ShaderBlockDepot {rid:#018x} disappeared from its index."))?;
+            let resource = source.resource(&location.entry.toc, &location.entry.bundle, *rid)?;
+            let parsed = depot::read(&resource.bytes, &resource.meta)
+                .map_err(|error| format!("Source ShaderBlockDepot {}: {error}", resource.name))?;
+            source_depots.insert(*rid, (resource.name, parsed));
+        }
+
+        let _ = writeln!(report, "\nCarried MeshSet {} ({} material keys)", asset.name, keys.len());
+        for (key, materials) in &keys {
+            let program = programs.contains(key);
+            let texture_set = texture_sets.contains(key);
+            let in_reskate_depot = reskate_depot_keys.contains(key);
+            let source_depot = depot_rids.iter().copied().find(|rid| {
+                source_depots.get(rid).is_some_and(|(_, parsed)| parsed.entries.iter().any(|(k, _)| k == key))
+            });
+            let depot_text = if in_reskate_depot {
+                "ReSkate depot".to_owned()
+            } else if let Some(rid) = source_depot {
+                format!("carried from {}", source_depots[&rid].0)
+            } else {
+                "MISSING".to_owned()
+            };
+            let _ = writeln!(
+                report,
+                "  key {key:#018x}  program row: {}  texture-set row: {}  depot entry: {depot_text}  materials {:?}",
+                if program { "ReSkate" } else { "MISSING" },
+                if texture_set { "ReSkate" } else { "MISSING" },
+                materials,
+            );
+            if !program || !texture_set {
+                blocked.push(format!(
+                    "{} key {key:#018x} has no {} in ReSkate's global shader tables; a cosmetic cannot add it",
+                    asset.name,
+                    match (program, texture_set) {
+                        (false, false) => "program-lookup or texture-set row",
+                        (false, true) => "program-lookup row",
+                        _ => "texture-set row",
+                    },
+                ));
+            }
+            if !in_reskate_depot {
+                match source_depot {
+                    Some(rid) => {
+                        needed.entry(rid).or_default().insert(*key);
+                        needed_bundles.entry(rid).or_default().extend(asset.bundles.iter().cloned());
+                    }
+                    None => blocked.push(format!(
+                        "{} key {key:#018x} has no ShaderBlockDepot entry in ReSkate or in the source MeshSet's bundle(s)",
+                        asset.name,
+                    )),
+                }
+            }
+        }
+    }
+
+    let mut new_assets = Vec::new();
+    for (rid, keys) in &needed {
+        let (name, source_depot) = &source_depots[rid];
+        if !reskate_depot_versions.is_empty() && !reskate_depot_versions.contains(&source_depot.version) {
+            blocked.push(format!(
+                "Source ShaderBlockDepot {name} has version {}, which no ReSkate depot uses ({reskate_depot_versions:?})",
+                source_depot.version,
+            ));
+            continue;
+        }
+        for guid in depot_texture_refs(source_depot, keys)? {
+            if let Some(texture_name) = project_ebx.get(&guid).cloned() {
+                // A texture the shader block names must be loaded with the block: in ReSkate's own mesh bundles
+                // (observed in busenitzpro's) the region mask and logo sheets sit beside the depot. The preset
+                // reaches them too and its graph claimed them for the preset bundle first, so move them
+                // (EBX, resource and pixel chunk) to the mesh bundle. Without them the material draws untextured.
+                rehome_texture_to_bundle(assets, &texture_name, &routing.mesh);
+                continue;
+            }
+            if reskate_index.guid_names.get(&guid).is_some() {
+                continue;
+            }
+            // A mesh's own base textures are often named only by its depot, so the EBX graph
+            // never reaches them. Carry each one with its own dependency closure.
+            let Some((location, document)) = cached_document_by_guid(
+                source, source_index, &guid, &mut HashMap::new(),
+            )? else {
+                blocked.push(format!(
+                    "ShaderBlockDepot {name} references texture EBX {}, which neither the source, the project nor ReSkate holds",
+                    guid_text(&guid),
+                ));
+                continue;
+            };
+            let decoded = source.payload(location.entry.file, usize::try_from(location.entry.size)?)?;
+            let texture_name = location.entry.name.clone();
+            let found = FoundAsset { entry: location.entry, decoded, document };
+            let texture_graph = build_dependency_graph(
+                source, source_index, &found, &texture_name,
+                DEFAULT_GRAPH_MAX_DEPTH, DEFAULT_GRAPH_MAX_NODES,
+            )?;
+            let before = assets.len();
+            // A depot belongs to the MeshSet's bundle, and so do the textures only it names.
+            let added_count = graph_project_assets(
+                source, source_index, reskate, reskate_index, &texture_graph,
+                item_path, donor_item, &routing.forced(BundleRole::Mesh), donor_superbundle, assets,
+            )?;
+            for asset in &assets[before..] {
+                if asset.kind == 1 {
+                    project_ebx.insert(asset.id, asset.name.clone());
+                }
+            }
+            if !project_ebx.contains_key(&guid) {
+                blocked.push(format!("ShaderBlockDepot texture {texture_name} could not be added to the project"));
+                continue;
+            }
+            let _ = writeln!(
+                report,
+                "\nDepot-only texture {texture_name} [{}]: carried with its closure ({added_count} project asset(s): {})",
+                guid_text(&guid),
+                assets[before..].iter().map(|asset| asset.name.as_str()).collect::<Vec<_>>().join(", "),
+            );
+        }
+        let subset = subset_depot(source_depot, keys)?;
+        // ReSkate resolves a cosmetic's parameter blocks through the depot of the bundle the mesh lives in, so the
+        // carried keys go into the depot that bundle already holds (an older copy of this bundle under the same
+        // name, or the donor mesh bundle's own depot); only when neither exists does a new depot get packaged.
+        let donor_depot_rid: Option<u64> = {
+            let target_bundle = normalize_bundle_name(&routing.mesh);
+            let rids: BTreeSet<u64> = reskate_depots.keys()
+                .filter(|rid| reskate_index.by_resource_id.get(*rid).into_iter().flatten().any(|row| {
+                    row.entry.resource_type == Some(depot::RTYPE)
+                        && normalize_bundle_name(&row.entry.bundle) == target_bundle
+                }))
+                .copied()
+                .collect();
+            if rids.len() == 1 { rids.into_iter().next() } else { None }
+        };
+        let merge_into: Option<(u64, &str)> = match reskate_depots_by_name.get(&name.to_ascii_lowercase()).map(Vec::as_slice) {
+            Some([reskate_rid]) => Some((*reskate_rid, "merged into ReSkate's depot of the same name")),
+            Some(rids) => {
+                blocked.push(format!(
+                    "ShaderBlockDepot {name} matches {} distinct ReSkate depots by name; refusing to choose",
+                    rids.len(),
+                ));
+                continue;
+            }
+            None => donor_depot_rid.map(|rid| (rid, "merged into the donor mesh bundle's own depot")),
+        };
+        let (depot_value, target_name, target_rid, added, bundles, mode) = match merge_into {
+            Some((reskate_rid, mode)) => {
+                let reskate_rid = &reskate_rid;
+                let (reskate_name, base) = &reskate_depots[reskate_rid];
+                if base.version != subset.version {
+                    blocked.push(format!(
+                        "ShaderBlockDepot {name}: source version {} differs from ReSkate's copy (version {})",
+                        subset.version, base.version,
+                    ));
+                    continue;
+                }
+                let was_sorted = entries_sorted(base);
+                let mut merged = base.clone();
+                for (key, block) in &subset.entries {
+                    if merged.entries.iter().any(|(existing, _)| existing == key) { continue; }
+                    let block = &subset.blocks[*block];
+                    let block_index = match merged.blocks.iter().position(|existing| existing == block) {
+                        Some(index) => index,
+                        None => {
+                            merged.blocks.push(block.clone());
+                            merged.blocks.len() - 1
+                        }
+                    };
+                    merged.entries.push((*key, block_index));
+                }
+                if was_sorted {
+                    merged.entries.sort_by_key(|(key, _)| *key);
+                }
+                let bundles: BTreeSet<String> = reskate_index.by_resource_id.get(reskate_rid)
+                    .into_iter().flatten()
+                    .filter(|row| row.entry.resource_type == Some(depot::RTYPE))
+                    .map(|row| row.entry.bundle.clone())
+                    .collect();
+                (merged, reskate_name.clone(), *reskate_rid, false, bundles, mode)
+            }
+            None => {
+                let taken = reskate_index.by_resource_id.contains_key(rid)
+                    || assets.iter().any(|asset| asset.kind == 2 && asset.res_rid == *rid);
+                let target_rid = if taken { derived_resource_id(name) } else { *rid };
+                let bundles = needed_bundles.get(rid).cloned().unwrap_or_default();
+                (subset, name.clone(), target_rid, true, bundles, "new depot holding only the carried keys")
+            }
+        };
+        let (bytes, meta) = depot::write(&depot_value)?;
+        if depot::read(&bytes, &meta)? != depot_value {
+            return Err(format!("ShaderBlockDepot {target_name} did not read back as written.").into());
+        }
+        if assets.iter().any(|asset| asset.kind == 2 && asset.name.eq_ignore_ascii_case(&target_name)) {
+            return Err(format!("ShaderBlockDepot {target_name} is already a project asset.").into());
+        }
+        let _ = writeln!(
+            report,
+            "\nShaderBlockDepot {target_name} ({target_rid:#018x}): {mode}; {} key(s) added, {} entries, version {}, bundles {:?}",
+            keys.len(), depot_value.entries.len(), depot_value.version, bundles,
+        );
+        new_assets.push(ProjectAsset {
+            kind: 2,
+            added,
+            name: target_name,
+            user_data: "reskate-cosmetic-material:v1".to_owned(),
+            res_type: depot::RTYPE,
+            res_rid: target_rid,
+            res_meta: meta.to_vec(),
+            id: [0; 16],
+            bundles: bundles.into_iter().collect(),
+            superbundles: Vec::new(),
+            links: Vec::new(),
+            range_start: 0,
+            range_end: 0,
+            logical_offset: 0,
+            logical_size: 0,
+            h32: 0,
+            first_mip: -1,
+            data: bytes,
+        });
+    }
+
+    if !blocked.is_empty() {
+        let _ = writeln!(report, "\nBLOCKED ({}):", blocked.len());
+        for reason in &blocked {
+            let _ = writeln!(report, "  - {reason}");
+        }
+        fs::write(report_path, &report)?;
+        return Err(format!(
+            "The carried MeshSet cannot be drawn by ReSkate as authored: {} material-key problem(s). First: {}. See {}.",
+            blocked.len(), blocked[0], report_path.display(),
+        ).into());
+    }
+    let _ = writeln!(report, "\nAll material keys of the carried MeshSet(s) resolve in ReSkate or in the packaged depot(s).");
+    fs::write(report_path, report)?;
+    assets.extend(new_assets);
+    Ok(())
+}
+
+/// Converts every node of a complete dependency graph into project assets, appending to `assets`.
+/// An asset already in `assets` under the same kind and name must be identical, or this refuses.
+fn graph_project_assets(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
+    item_path: &str,
+    donor_item: &str,
+    routing: &BundleRouting,
+    donor_superbundle: &str,
+    assets: &mut Vec<ProjectAsset>,
+) -> Result<usize, Box<dyn Error>> {
     let incomplete: Vec<String> = graph.nodes.iter()
         .filter(|node| node.kind == "unresolved_asset_path" || node.status != "present")
         .map(|node| format!("{} [{}]", node.label, node.status))
@@ -3993,25 +4947,28 @@ fn build_project_assets(
     let resource_remaps = resolve_reskate_resource_remaps(
         source, source_index, reskate, reskate_index, graph,
     )?;
-    let mut assets = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut added = 0usize;
     let mut remapped_decoded_references = 0usize;
     let mut remapped_efix_references = 0usize;
     for node in &graph.nodes {
         if let Some(mut asset) = graph_asset_to_project(
             source, source_index, reskate, reskate_index, graph, node,
-            item_path, donor_item, donor_bundle, donor_superbundle, &resource_remaps,
+            item_path, donor_item, routing, donor_superbundle, &resource_remaps,
         )? {
             if asset.kind == 1 {
+                if let Ok(list) = env::var("DIAG_STRIP_PRESET_PARAMS") {
+                    let strip: BTreeSet<String> = list.split(',').map(|n| n.trim().to_ascii_lowercase()).collect();
+                    let removed = diag_strip_preset_params(&mut asset, &strip, &source_index.guid_names)?;
+                    if removed > 0 {
+                        println!("DIAGNOSTIC: removed {removed} parameter(s) from preset {}", asset.name);
+                    }
+                }
                 let (decoded, efix) = remap_project_ebx_resource_ids(&mut asset, &resource_remaps)?;
                 remapped_decoded_references += decoded;
                 remapped_efix_references += efix;
             }
-            let key = (asset.kind, asset.name.to_ascii_lowercase());
-            if seen.insert(key.clone()) {
-                assets.push(asset);
-            } else if let Some(existing) = assets.iter().find(|existing| {
-                existing.kind == key.0 && existing.name.eq_ignore_ascii_case(&key.1)
+            if let Some(existing) = assets.iter().find(|existing| {
+                existing.kind == asset.kind && existing.name.eq_ignore_ascii_case(&asset.name)
             }) {
                 if existing.id != asset.id
                     || existing.res_rid != asset.res_rid
@@ -4023,6 +4980,9 @@ fn build_project_assets(
                         asset.name
                     ).into());
                 }
+            } else {
+                assets.push(asset);
+                added += 1;
             }
         }
     }
@@ -4035,9 +4995,30 @@ fn build_project_assets(
             remapped_efix_references,
         );
     }
+    Ok(added)
+}
+
+fn build_project_assets(
+    source: &Source<'_>,
+    source_index: &GlobalAssetIndex,
+    reskate: &Source<'_>,
+    reskate_index: &GlobalAssetIndex,
+    graph: &DependencyGraph,
+    collection_location: &LocatedAsset,
+    collection: &Document,
+    item_path: &str,
+    donor_item: &str,
+    routing: &BundleRouting,
+    donor_superbundle: &str,
+) -> Result<Vec<ProjectAsset>, Box<dyn Error>> {
+    let mut assets = Vec::new();
+    graph_project_assets(
+        source, source_index, reskate, reskate_index, graph,
+        item_path, donor_item, routing, donor_superbundle, &mut assets,
+    )?;
 
     if let Some(bundle_table) = build_bundle_ref_table_project_asset(
-        source, source_index, reskate, reskate_index, graph, donor_bundle,
+        source, source_index, reskate, reskate_index, graph, routing,
     )? {
         if let Some(existing) = assets.iter_mut().find(|asset| {
             asset.kind == 2 && asset.name.eq_ignore_ascii_case(&bundle_table.name)
@@ -6646,6 +7627,19 @@ fn refresh_project_asset_links(
                     links.insert(guid_text(&lod.chunk));
                 }
             }
+            2 if asset.res_type == depot::RTYPE => {
+                let meta: [u8; 16] = asset.res_meta.as_slice().try_into()
+                    .map_err(|_| format!("ShaderBlockDepot {} metadata is not 16 bytes", asset.name))?;
+                let parsed = depot::read(&asset.data, &meta)?;
+                let keys = parsed.entries.iter().map(|(key, _)| *key).collect();
+                for guid in depot_texture_refs(&parsed, &keys)? {
+                    if let Some(name) = ebx_names.get(&guid) {
+                        links.insert(name.clone());
+                    } else if let Some(name) = reskate_index.guid_names.get(&guid) {
+                        links.insert(name.to_owned());
+                    }
+                }
+            }
             2 if asset.user_data == "reskate-cosmetic-registration:v1" => {
                 links.extend(asset.links.iter().cloned());
             }
@@ -6798,6 +7792,22 @@ fn validate_project_dependencies(
                 ).into());
             }
         }
+
+        if asset.res_type == depot::RTYPE {
+            let meta: [u8; 16] = asset.res_meta.as_slice().try_into()
+                .map_err(|_| format!("ShaderBlockDepot {} metadata is not 16 bytes", asset.name))?;
+            let parsed = depot::read(&asset.data, &meta)?;
+            let keys = parsed.entries.iter().map(|(key, _)| *key).collect();
+            for guid in depot_texture_refs(&parsed, &keys)? {
+                if !ebx_documents.contains_key(&guid) && reskate_index.guid_names.get(&guid).is_none() {
+                    return Err(format!(
+                        "Project ShaderBlockDepot {} references texture EBX {}, absent from both the project and ReSkate.",
+                        asset.name,
+                        guid_text(&guid),
+                    ).into());
+                }
+            }
+        }
     }
 
     Ok(())
@@ -6862,6 +7872,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         "item_collection_imports.txt",
         "costume_pipeline_report.txt",
         "asset_pipeline_report.txt",
+        "material_keys_report.txt",
     ] {
         let path = output_dir.join(stale);
         if path.exists() { fs::remove_file(path)?; }
@@ -6879,6 +7890,23 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     // The source game's bundle names are not necessarily registered in ReSkate.
     // Put missing source dependencies in the selected ReSkate donor's known bundle.
     let donor_bundle = donor_found[0].entry.bundle.clone();
+    let routing = BundleRouting {
+        item: donor_bundle.clone(),
+        preset: donor_group_bundle(&donor_graph, |node| node.root_type.as_deref() == Some("AppearanceShaderExpressionPreset"))
+            .unwrap_or_else(|| donor_bundle.clone()),
+        mesh: donor_group_bundle(&donor_graph, |node| {
+            node.root_type.as_deref() == Some("DingoMorphPreset")
+                || node.resource_type.as_deref()
+                    .and_then(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                    == Some(MESHSET)
+        }).unwrap_or_else(|| donor_bundle.clone()),
+        roles: compute_bundle_roles(&source_graph),
+        force: None,
+    };
+    println!(
+        "Bundle routing: item -> {}; presets -> {}; mesh -> {}",
+        routing.item, routing.preset, routing.mesh,
+    );
     let donor_superbundle = donor_found[0].entry.toc
         .to_ascii_lowercase()
         .trim_end_matches(".toc")
@@ -6894,7 +7922,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         &collection_document,
         &source_item,
         &donor_item,
-        &donor_bundle,
+        &routing,
         &donor_superbundle,
     )?;
     let cosmetic_name = cosmetic_asset_name(&source_found[0].document, &source_item)?;
@@ -6912,9 +7940,37 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
         project_assets,
         &cosmetic_name,
     )?;
+    attach_material_depots(
+        &mut project_assets,
+        &source,
+        &source_index,
+        &reskate,
+        &reskate_index,
+        &source_graph,
+        &source_item,
+        &donor_item,
+        &routing,
+        &donor_superbundle,
+        &output_dir.join("material_keys_report.txt"),
+    )?;
     refresh_project_asset_links(&mut project_assets, &reskate_index)?;
     validate_project_dependencies(&project_assets, &reskate, &reskate_index)?;
     write_fbproject(&project_path, project_stem, &project_assets)?;
+    let mut asset_pipeline_report = asset_pipeline_report;
+    let _ = writeln!(
+        asset_pipeline_report,
+        "
+Bundle routing: item/thumbnails/collection -> {}; appearance presets and their textures -> {}; morph presets, MeshSet, geometry and depots -> {}",
+        routing.item, routing.preset, routing.mesh,
+    );
+    let kept: Vec<String> = KEPT_DIFFERENT.with(|list| list.borrow().clone());
+    if !kept.is_empty() {
+        let _ = writeln!(asset_pipeline_report, "
+ReSkate documents kept although the source's copy differs ({}):", kept.len());
+        for note in &kept {
+            let _ = writeln!(asset_pipeline_report, "  - {note}");
+        }
+    }
     fs::write(output_dir.join("asset_pipeline_report.txt"), asset_pipeline_report)?;
     registration.output_project = project_path.display().to_string();
 
@@ -6987,6 +8043,7 @@ fn run_compare(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
     println!("Donor graph:  {}", output_dir.join("donor_graph.json").display());
     println!("Editable ReSkate Studio project: {}", registration.output_project);
     println!("Asset preparation: {}", output_dir.join("asset_pipeline_report.txt").display());
+    println!("Material keys: {}", output_dir.join("material_keys_report.txt").display());
     println!("Project assets: {}", project_assets.len());
     println!("Open the .fbproject in ReSkate Studio, add it to the builder, and compile there.");
     Ok(())

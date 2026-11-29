@@ -69,7 +69,7 @@ The comparator showed the common entry bundles list was empty for both versions.
 
 The project-loader reference establishes that a new chunk's H32 is used to find an EBX/RES owner asset and that the new chunk inherits the owner's base Bundles associations. It also appends the chunk's explicitly listed project bundles. This explains why simply hashing a superbundle path was wrong.
 
-### Latest code change, not yet tested
+### Superseded code change (owner-inherited bundles; disproved, see "Resolved" below)
 
 After the comparison above, the backporter was changed in two places:
 
@@ -80,7 +80,24 @@ Commits:
 - 6c7778baaf2a47721ac18627f956b47d104383a8 — Resolve chunk added bundles through Studio H32 mapping.
 - 66d6c48a0589c8ea6adc54a46ddcfd79788f0ed7 — Populate FBPROJECT chunk H32 from owning resource names.
 
-**This latest H32 implementation has not yet been confirmed by a new user-run conversion/comparison.** Pull main, rebuild the converter in release mode, regenerate the backport FBMOD, and run compare-fbmods again. Do not record parity as achieved until the output says RESULT: IDENTICAL.
+**This was tested and disproved:** it produced `0x04308B5D` where Studio writes `0x1C3E4BDD`. See "Resolved: chunk bundle fields".
+
+## Resolved: chunk bundle fields (FBMOD parity)
+
+**Observed in a test:** with the H32-owner logic, the converter differed from Studio only in the chunk bundle hashes (written `0x04308B5D`, Studio `0x1C3E4BDD`; also at 0x2CD/0x4E3 in the Dickies Tight Crop Pink sample).
+
+**Cause (confirmed against reference FBMODs):** the H32-owner inheritance was the wrong model. In every Studio-built reference with chunks (pink, blue_trim, shader, krooked) the rule is:
+- a chunk's project `bundles` go to the common entry bundle list, hashed like any other entry (for example `...cas_main_bundlereftable` -> `0xE1068C32`, `...cas_main_sharedbundle` -> `0x04308B5D`);
+- a chunk whose project superbundle is `win32/items` gets added_bundles `[0x1C3E4BDD]`, whatever its H32 (including 0) or project bundles;
+- the owner asset's bundles are not inherited.
+
+Entry bundle names are hashed with primase's `quickdrop::bundle_hash`, which lowercases and applies frostbite-formats `djb2` (`h = (h*33) ^ byte`, seed 5381), the same function as H32 and as `live_mods.cpp` in the ReSkate runtime. (An earlier version of this note wrongly called `bundle_hash` an additive djb2; the hash function was never the problem. The wrong part was inheriting the owner's bundles.)
+
+**Still open:** the string behind `0x1C3E4BDD` is not known. It is not the XOR/additive djb2, FNV-1/1a, CRC32 or MD5/SHA of `win32/items`, `chunks`, or any bundle/superbundle/TOC name in the ReSkate Data folder (searched), and the constant is not stored in the game files. The converter hard-codes it for `win32/items` and errors on any other chunk superbundle (`studio_superbundle_hash`).
+
+**Header metadata (observed):** Studio's Project panel has only Title, Author and Version. For the krooked project (category `Cosmetics`, description set) Studio's FBMOD had empty category, description and link while title, author and version carried over. The converter now always writes those three empty.
+
+**Result:** `fbproject-to-fbmod` output is byte-identical (`cmp`) to Studio's FBMOD for `out/fb-refs/dickies_tightcrop_pink`, `out/dickies_tightcrop_blue_trim` and `out/own_topshirt_krooked_tshirtrelaxed_00001` (Studio build: `out/own_topshirt_krooked_tshirtrelaxed_00001.studio.fbmod`; it has chunks with project bundles). `dickies_tightcrop_shader` is not a valid parity target: its `.fbproject` no longer matches the committed `.fbmod` (the mod has two extra entries). The old `out/own_topshirt_krooked_tshirtrelaxed_00001.fbmod` is likewise stale; use the `.studio.fbmod`.
 
 ## Why the costume helper path failed
 
@@ -133,8 +150,8 @@ The chunk was absent from the full ReSkate index at that time. It is a texture p
 
 ## Open questions
 
-1. **H32 parity:** Does the latest H32-derived bundle-assignment logic make both Dickies chunks byte-identical to Studio?
-2. **Bundle name source:** Which owner asset/base bundle association produces 0x1C3E4BDD in Studio's output?
+1. **H32 parity:** Resolved. Chunk H32 is written as the project value; bundles do not depend on it (see "Resolved").
+2. **Bundle name source:** What string (if any) hashes to 0x1C3E4BDD, the added bundle Studio gives `win32/items` chunks? Currently hard-coded.
 3. **Chunk bundle semantics:** How do owner base Bundles, project-listed chunk bundles, and the special chunks bundle interact for new, existing, and TOC-only chunks?
 4. **H32 collisions:** Can multiple EBX/RES assets in a project produce the same 32-bit H32? The converter currently keeps the first asset for a hash key.
 5. **Project format scope:** Are there other Studio FBPROJECT versions/records different from RSPROJT1 v2?

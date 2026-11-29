@@ -76,6 +76,9 @@ struct ProjectAsset {
     first_mip: i32,
 }
 
+// category, description and link are parsed to keep the reader strict, but the
+// FBMOD header always writes them empty (see project_to_fbmod).
+#[allow(dead_code)]
 struct Project {
     profile: String,
     game_version: u32,
@@ -169,21 +172,16 @@ fn read_project(path: &Path) -> Result<Project> {
     Ok(Project { profile, game_version, title, author, category, mod_version, description, link, assets })
 }
 
-fn project_asset_name_hash(name: &str) -> u32 {
-    // ReSkate Studio's Fnv1.HashString: seed 5381, multiply by 33, XOR each UTF-8 byte.
-    name.as_bytes()
-        .iter()
-        .fold(5381u32, |hash, byte| hash.wrapping_mul(33) ^ u32::from(*byte))
-}
-
-fn unique_bundle_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut unique = Vec::new();
-    for name in names {
-        if !unique.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name)) {
-            unique.push(name);
-        }
+// Studio does not hash a chunk's superbundle name. Every reference FBMOD built
+// from a chunk whose superbundle is `win32/items` carries the constant
+// 0x1C3E4BDD as its added bundle (also when H32 is 0 or the chunk has project
+// bundles). The name behind that value is not known, so other superbundles are
+// refused rather than guessed.
+fn studio_superbundle_hash(name: &str) -> Result<u32> {
+    match name.to_ascii_lowercase().as_str() {
+        "win32/items" => Ok(0x1C3E_4BDD),
+        other => Err(format!("No known Studio added-bundle hash for superbundle {other:?}").into()),
     }
-    unique
 }
 
 fn add_oodle_payload(
@@ -203,26 +201,19 @@ fn add_oodle_payload(
 }
 
 fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
-    // Match Frosty/ReSkate Studio's project loader: EBX and RES assets are
-    // indexed by Fnv1.HashString(Name), then a newly-created chunk inherits
-    // the base bundle associations of the asset named by its H32.
-    let mut h32_assets: std::collections::HashMap<u32, (String, Vec<String>)> =
-        std::collections::HashMap::new();
-    for asset in project.assets.iter().filter(|asset| asset.kind == 1 || asset.kind == 2) {
-        h32_assets.entry(project_asset_name_hash(&asset.name))
-            .or_insert_with(|| (asset.name.clone(), asset.bundles.clone()));
-    }
-
     let mut output = Fbmod {
         version: fbmod::VERSION,
         profile: project.profile,
         game_version: if project.game_version == 0 { GAME_VERSION } else { project.game_version },
         title: project.title,
         author: project.author,
-        category: project.category,
+        // Studio's metadata panel only has title, author and version; its FBMOD
+        // header always carries an empty category, description and link, even
+        // when the project file stores values for them.
+        category: String::new(),
         mod_version: project.mod_version,
-        description: project.description,
-        link: project.link,
+        description: String::new(),
+        link: String::new(),
         entries: ["Icon", "Screenshot0", "Screenshot1", "Screenshot2", "Screenshot3"]
             .into_iter()
             .map(|name| Entry {
@@ -236,39 +227,14 @@ fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
     };
 
     for asset in project.assets {
-        // Chunk entries have no common modify-bundle list in Studio's FBMOD.
-        // Their AddedBundles come from the project's explicit chunk bundles
-        // plus the H32-linked EBX/RES asset's base bundle associations.
-        let bundle_hashes = if asset.kind == 3 {
-            Vec::new()
-        } else {
-            asset.bundles.iter().map(|name| bundle_hash(name)).collect()
-        };
-        let chunk_added_bundle_names = if asset.kind == 3 {
-            let inferred = h32_assets.get(&asset.h32).map(|(_, bundles)| bundles.clone())
-                .unwrap_or_default();
-            unique_bundle_names(inferred.into_iter().chain(asset.bundles.iter().cloned()))
+        // Studio writes a chunk's project bundles to the common bundle list like
+        // any other entry, and maps its superbundles to AddedBundles hashes.
+        let bundle_hashes: Vec<u32> = asset.bundles.iter().map(|name| bundle_hash(name)).collect();
+        let chunk_added_bundles = if asset.kind == 3 {
+            asset.superbundles.iter().map(|name| studio_superbundle_hash(name)).collect::<Result<Vec<_>>>()?
         } else {
             Vec::new()
         };
-        if asset.kind == 3 {
-            match h32_assets.get(&asset.h32) {
-                Some((owner, bundles)) => println!(
-                    "Chunk {} H32={:#010X} resolves to {} with bundles [{}]; added bundles [{}]",
-                    asset.name,
-                    asset.h32,
-                    owner,
-                    bundles.join(", "),
-                    chunk_added_bundle_names.join(", "),
-                ),
-                None => println!(
-                    "Chunk {} H32={:#010X} has no matching EBX/RES asset in the FBPROJECT; explicit added bundles [{}]",
-                    asset.name,
-                    asset.h32,
-                    chunk_added_bundle_names.join(", "),
-                ),
-            }
-        }
         let payload_index = add_oodle_payload(&mut output, &asset.data, oodle)?;
         let stored = Some(Stored {
             index: payload_index,
@@ -291,7 +257,7 @@ fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
                 logical_size: asset.logical_size,
                 h32: asset.h32,
                 first_mip: asset.first_mip,
-                added_bundles: chunk_added_bundle_names.iter().map(|name| bundle_hash(name)).collect(),
+                added_bundles: chunk_added_bundles,
             }),
             _ => unreachable!(),
         };
@@ -303,27 +269,6 @@ fn project_to_fbmod(project: Project, oodle: &Oodle) -> Result<Fbmod> {
         });
     }
     Ok(output)
-}
-
-// ReSkate Studio's FBMOD writer emits this identifying byte sequence at a
-// stable header location. Normalize the converter output to the Studio marker.
-fn apply_studio_marker(bytes: &mut [u8]) -> Result<()> {
-    const OFFSET: usize = 0x2CD;
-    const CONVERTER_BYTES: [u8; 3] = [0xDD, 0x4B, 0x3E];
-    const STUDIO_BYTES: [u8; 3] = [0x5D, 0x8B, 0x30];
-
-    let marker = bytes.get_mut(OFFSET..OFFSET + STUDIO_BYTES.len())
-        .ok_or("FBMOD is too short to contain the ReSkate Studio marker")?;
-    if marker == STUDIO_BYTES {
-        return Ok(());
-    }
-    if marker != CONVERTER_BYTES {
-        return Err(format!(
-            "Unexpected FBMOD bytes at {OFFSET:#X}: {:02X?}", marker
-        ).into());
-    }
-    marker.copy_from_slice(&STUDIO_BYTES);
-    Ok(())
 }
 
 fn run() -> Result<()> {
@@ -338,10 +283,9 @@ fn run() -> Result<()> {
     let project = read_project(input)?;
     let asset_count = project.assets.len();
     let mod_file = project_to_fbmod(project, &oodle)?;
-    let mut bytes = fbmod::write(&mod_file)?;
+    let bytes = fbmod::write(&mod_file)?;
     let parsed = fbmod::read(&bytes)?;
     if parsed != mod_file { return Err("FBMOD read-back validation changed the generated mod".into()); }
-    apply_studio_marker(&mut bytes)?;
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }

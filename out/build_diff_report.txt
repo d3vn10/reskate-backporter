@@ -1,0 +1,169 @@
+Source: G:/SteamLibrary/steamapps/common/Skate/Data  ReSkate: G:/ReSkatePlus/Data
+EBX: source 54380 reskate 53210; resources: 35791 / 35455; chunks: 16355 / 15941
+Unread bundles: source 0 reskate 0
+
+== EBX documents present in both (matched by name) ==
+only in source: 1627
+identical_bytes: 43262   e.g. 00387023-4416-cc9d-10e1-e88b525ae79a3096119941_ecsmeshcomponentasset10287781863110467137 | 00b53f08-13f4-0451-a274-4888dcbad8ca_cas_rsp_dingomorphinputsetting | 00f7895e-a408-f10c-64af-e0991b3db7751189052407_ecsmeshcomponentasset10287781863110467137 | 01089b42-7f69-c86d-b712-a420edefdb2d_cas_rsp_dingomorphinputsetting
+imports_differ: 12   e.g. characters/maincharacters/generic/cas/clothing/unlicensed/generic/accessories/eyewear/glasses/shuttershades/2026/gen_glasses_shuttershades_m | characters/maincharacters/generic/cas/clothing/unlicensed/generic/accessories/eyewear/glasses/sunglasseshornrim/2023/gen_glasses_sunglasseshornrim_m | characters/maincharacters/generic/cas/clothing/unlicensed/generic/accessories/headwear/costume/pumpkin/2025/gen_costumeheadwear_maskpumpkin_m | characters/maincharacters/generic/cas/clothing/unlicensed/generic/accessories/headwear/costume/pumpkincarved/2025/gen_costumeheadwear_maskpumpkincarved_m
+same_values_different_bytes: 6   e.g. items/bkpads/own_bkpads_generic_grindpadlong_00020_ecs.2244789062_ecsprefab | items/bkpads/own_bkpads_generic_grindpadlong_00021_ecs.2244789063_ecsprefab | items/bkpads/own_bkpads_generic_grindpadlongangled_00020_ecs.287800262_ecsprefab | items/bkpads/own_bkpads_generic_grindpadlongangled_00020_ecs_ecsprefab.nopolicy
+type_schema_differs: 315   e.g. audio/_systems/dgo_mix_partychat_struct | audio/pba/pba_nar | audio/vo/system/dgo_vocl_playerstats | characters/maincharacters/generic/cas/clothing/licensed/adidas/apparel/bottom/pants/xplcargo/2026/adidas_pants_xplcargo_renderbones
+values_differ_same_schema: 9158   e.g. 4a91df44-6d9d-c31b-cfc7-5f4c6f54f0602146568621_ecsmeshcomponentasset10287781863110467137 | _af/45e58673-42f6-a010/expr_skater_input;expr_skater_misc;expr_skater_ptm_onboard;expr_skater_ptm_offboard;expr_armcorrectives; | _af/645671c3-b4d5-8451/expr_skater_ik_setup;expr_skateboard_constraint; | ad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsetting
+
+Non-identical by root type:
+    4446  TextureAsset  [values_differ_same_schema]
+    4435  DingoCdnTexture  [values_differ_same_schema]
+     175  DingoProfileOptionAsset  [type_schema_differs]
+     151  SoundAsset  [values_differ_same_schema]
+      90  DingoRenderbonesData  [type_schema_differs]
+      38  DingoUISettingAsset  [type_schema_differs]
+      11  AppearanceShaderExpressionPreset  [values_differ_same_schema]
+      11  EcsRuntimePrefabAsset  [values_differ_same_schema]
+      11  FsUITextDatabase  [values_differ_same_schema]
+       8  DelMarBaseItemAsset  [values_differ_same_schema]
+       8  SkinnedMeshAsset  [values_differ_same_schema]
+       7  DingoMorphPreset  [values_differ_same_schema]
+       6  DelMarBaseItemAsset  [imports_differ]
+       6  EcsRuntimePrefabAsset  [same_values_different_bytes]
+       6  MeshVariationDatabase  [values_differ_same_schema]
+       6  ShaderExpressionPreset  [imports_differ]
+       4  SkaterVfxEffectsAsset  [values_differ_same_schema]
+       4  TextureListAsset  [values_differ_same_schema]
+       3  AudioSubPatchAsset  [values_differ_same_schema]
+       3  DingoUISettingAsset  [values_differ_same_schema]
+       3  EffectBlueprint  [values_differ_same_schema]
+       3  EnumTypeInfoAsset  [values_differ_same_schema]
+       3  ExpressionFunctionTypeInfoAsset  [values_differ_same_schema]
+       2  AccessibleColorListAsset  [values_differ_same_schema]
+       2  DataModelResourceAsset  [values_differ_same_schema]
+       2  DingoUISettingCollection  [values_differ_same_schema]
+       2  EcsPhysicsAsset  [values_differ_same_schema]
+       2  EcsRuntimePrefabAsset  [type_schema_differs]
+       2  ExpressionAsset  [values_differ_same_schema]
+       2  GestureStepper  [values_differ_same_schema]
+       2  GpuDeformMeshWrapSetting  [values_differ_same_schema]
+       2  PlayerProgressionGraph  [type_schema_differs]
+       2  RigidMeshAsset  [values_differ_same_schema]
+       2  RimeWidgetBlueprint  [values_differ_same_schema]
+       2  TextureArrayAsset  [values_differ_same_schema]
+       1  AntEnumerationAsset  [values_differ_same_schema]
+       1  AudioSubPatchAsset  [type_schema_differs]
+       1  BundleRefTable  [values_differ_same_schema]
+       1  ClassInfoAsset  [values_differ_same_schema]
+       1  ContextDatabaseAsset  [values_differ_same_schema]
+       1  DelMarBaseItemAsset  [type_schema_differs]
+       1  DingoCharacterBundleRefTable  [values_differ_same_schema]
+       1  DingoProfileSettingsAsset  [values_differ_same_schema]
+       1  DingoRegionCullingMeshResourceAsset  [values_differ_same_schema]
+       1  EcsMeshComponentAsset  [values_differ_same_schema]
+       1  EffectBlueprint  [type_schema_differs]
+       1  EmitterGraph  [type_schema_differs]
+       1  EmitterGraphPointCloudList  [values_differ_same_schema]
+       1  FontEffectListAsset  [values_differ_same_schema]
+       1  FontStyleListAsset  [values_differ_same_schema]
+       1  GestureVfxBundleManifest  [values_differ_same_schema]
+       1  InputSchemeConfiguration  [values_differ_same_schema]
+       1  MixerAsset  [values_differ_same_schema]
+       1  NetworkRegistryAsset  [values_differ_same_schema]
+       1  NewWaveAsset  [values_differ_same_schema]
+       1  PoseSetRetargetAsset  [values_differ_same_schema]
+       1  RimeWidgetListAsset  [values_differ_same_schema]
+       1  SettingsBundleAsset  [type_schema_differs]
+       1  SkinnedProceduralAnimationExpressionGraph  [values_differ_same_schema]
+       1  SoundMasterPatchAsset  [type_schema_differs]
+
+Type descriptors only on the source side of a schema difference:
+     175  DingoProfileOptionAsset (source side)
+      98  DingoProfileOptionConstraintAsset (source side)
+      90  DingoRenderbonesData_BlendColliderOutputTo (source side)
+      29  DingoProfileOptionIntSetConstraintAsset (source side)
+      28  DingoProfileOptionIntRangeConstraintAsset (source side)
+      25  DingoIntSliderSettingAsset (source side)
+      23  DingoProfileOptionFloatRangeConstraintAsset (source side)
+      18  DingoProfileOptionUnconstrainedAsset (source side)
+      13  DingoFloatSliderSettingAsset (source side)
+       2  EcsDemiComponentEdit (source side)
+       2  EcsEditType (source side)
+       2  EcsRuntimeComponentEdit (source side)
+       2  EcsValuePair (source side)
+       2  EcsValuePair_CachedKeyHash (source side)
+       2  EcsVariantAddEntityEdit (source side)
+       2  EcsVariantEdit (source side)
+       2  EcsVariantMetadataEdit (source side)
+       2  EcsVariantMetadataEnabledState (source side)
+       2  MaterialDecl (source side)
+       2  PlayerProgressionNodeBase (source side)
+       1  DelMarUISettings (source side)
+       1  DingoActivitySettings (source side)
+       1  DingoAudioSettings (source side)
+       1  DingoOnlineSettings (source side)
+       1  DingoProgressionSettings (source side)
+       1  DingoVoipHexGridLevelConfig (source side)
+       1  DingoVoipHexGridSettings (source side)
+       1  EditorGridMaterialPair (source side)
+       1  GpuGraphParamUiBase (source side)
+       1  GpuGraphParamUiColorPicker (source side)
+
+== Resources present in both (matched by name and type) ==
+identical_bytes: 29960   e.g. 02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting_wrap[0][0][0] | 02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting_wrap[1][1][0] | 02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting_wrap[2][2][0] | 02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting02d66c00-b233-b4fb-321c-fc043552cf67_sock_wraplist_deformsetting_wrap[3][3][0]
+only_in_source: 1108   e.g. 70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting_wrap[0][0][0] | 70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting_wrap[1][1][0] | 70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting_wrap[2][2][0] | 70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting70361fae-b281-f558-f62b-9c35f31c3f19_headwear_wraplist_deformsetting_wrap[3][3][0]
+rid_differs_bytes_differ: 265   e.g. ad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsettingad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsetting_wrap[0][0][0] | ad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsettingad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsetting_wrap[1][1][0] | ad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsettingad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsetting_wrap[2][2][0] | ad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsettingad3d943a-ba14-7989-8844-6ad73f5e3b29_headwear_wraplist_deformsetting_wrap[3][3][0]
+rid_differs_chunk_missing: 4437   e.g. thumbnail/tool/own_bkbanks_generic_twinkiehalf_00001 | thumbnail/tool/own_bkbanks_generic_twinkiehalf_00001_lrg | thumbnail/tool/own_bkbanks_generic_twinkiehalf_00009 | thumbnail/tool/own_bkbanks_generic_twinkiehalf_00009_lrg
+rid_differs_header_differs: 11   e.g. characters/maincharacters/generic/cas/clothing/licensed/nike/footwear/shoe/sneaker/sbdunklowpro/2024/nike_sneaker_sbdunklowpro_msk | characters/materials/logo/licensed/nike/logo_nike_sb_logosheet_adv_2x2_003_c | characters/materials/logo/licensed/nike/logo_nike_sb_logosheet_adv_2x2_003_ny | characters/materials/logo/licensed/nike/logo_nike_sb_logosheet_adv_2x2_003_osk
+rid_differs_meshset_differs: 10   e.g. characters/maincharacters/generic/cas/clothing/unlicensed/generic/accessories/headwear/costume/pumpkincarved/2025/gen_costumeheadwear_maskpumpkincarved_mesh | characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/bottom/pants/jeansskinny/2026/gen_pants_jeansskinny_base_mesh | characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/bottom/pants/trackrelaxed/2023/gen_pants_trackrelaxed_base_mesh | characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/bottom/shorts/chinobaggybelted/2025/gen_shorts_chinobaggybelted_base_mesh
+by resource type:
+      12  type 0x063994c5  [identical_bytes]
+    9785  type 0x0e2b02f7  [identical_bytes]
+     582  type 0x250047b2  [identical_bytes]
+      69  type 0x2d254a89  [identical_bytes]
+       1  type 0x2d254a89  [rid_differs_bytes_differ]
+     888  type 0x2fec6526  [identical_bytes]
+     664  type 0x4088bf7e  [identical_bytes]
+    2023  type 0x41759364  [identical_bytes]
+       2  type 0x41759364  [rid_differs_bytes_differ]
+       2  type 0x428ec9d4  [rid_differs_bytes_differ]
+     631  type 0x49b156d4  [identical_bytes]
+      10  type 0x49b156d4  [rid_differs_meshset_differs]
+      51  type 0x5297a88f  [identical_bytes]
+      21  type 0x5297a88f  [rid_differs_bytes_differ]
+       5  type 0x589bb36e  [identical_bytes]
+       4  type 0x6a5be5db  [identical_bytes]
+    8645  type 0x6bde20ba  [identical_bytes]
+    4437  type 0x6bde20ba  [rid_differs_chunk_missing]
+      11  type 0x6bde20ba  [rid_differs_header_differs]
+     672  type 0x73312045  [identical_bytes]
+     212  type 0x73312045  [rid_differs_bytes_differ]
+     113  type 0x78791c75  [identical_bytes]
+       1  type 0x78791c75  [rid_differs_bytes_differ]
+      58  type 0x7a630735  [identical_bytes]
+     233  type 0x7d98f632  [identical_bytes]
+      84  type 0x7dd4cc89  [identical_bytes]
+       4  type 0x7dd4cc89  [rid_differs_bytes_differ]
+      60  type 0x85ac783d  [identical_bytes]
+      60  type 0x85ea8656  [identical_bytes]
+      74  type 0x879ba711  [identical_bytes]
+     547  type 0x93afacc3  [identical_bytes]
+     184  type 0x95ce62dd  [identical_bytes]
+     377  type 0xa19b025d  [identical_bytes]
+     135  type 0xa8957ed6  [identical_bytes]
+      12  type 0xaa8c66b5  [identical_bytes]
+     369  type 0xb2c465f6  [identical_bytes]
+       1  type 0xb2c465f6  [rid_differs_bytes_differ]
+       6  type 0xc631492b  [identical_bytes]
+       1  type 0xc631492b  [rid_differs_bytes_differ]
+    2727  type 0xd489facb  [identical_bytes]
+      61  type 0xe2e6955b  [identical_bytes]
+       9  type 0xe2e6955b  [rid_differs_bytes_differ]
+      32  type 0xed27dbda  [identical_bytes]
+       1  type 0xf04f0c81  [identical_bytes]
+     793  type 0xf17ddabd  [identical_bytes]
+      11  type 0xf17ddabd  [rid_differs_bytes_differ]
+       3  type 0xf434940d  [identical_bytes]
+
+== Details ==
+
+
+== Chunks ==
+in both: 15819; only in source: 536; only in ReSkate: 122
+
+(file GUID text example) 00000000-0000-0000-0000-000000000000

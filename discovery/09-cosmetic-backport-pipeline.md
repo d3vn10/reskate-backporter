@@ -84,6 +84,20 @@ The source item is checked for Thumbnail and ThumbnailLarge references. The code
 
 The donor's CDN and texture documents provide templates. New textures use BC7-encoded source pictures and new EBX/resource/chunk identities. If source/donor chains, dimensions, or format constraints fail, the helper declines and leaves project data in place rather than guessing.
 
+## Material keys and ShaderBlockDepots
+
+Added 2026-11-29 (see doc 15 part 5 for the measurements behind it).
+
+**Graph.** `GraphBuilder::add_resource` records every MeshSet's section material keys (`material_keys` property) and `add_material_depots` follows them to the ShaderBlockDepot resources (type `0x73312045`) in the MeshSet's own bundle(s). A depot that supplies one of the keys becomes a resource node (`resource_kind=ShaderBlockDepot`, `depot_version`, `texture_references`) joined by a `MaterialDepot` edge whose reference lists the keys. Keys with no depot entry in the MeshSet's bundles are recorded as `material_keys_without_depot` and as a graph diagnostic. Depots are skipped by `resolve_reskate_resource_remaps` and `graph_asset_to_project`, and reported by `compare_source_graph` as `shader_block_depot_handled_by_material_key_step`.
+
+**Packaging** (`attach_material_depots`, after the item asset pipeline, so it sees the final MeshSets):
+- No carried MeshSet (the usual case: the source MeshSet is reused from ReSkate by name and type): nothing to do; ReSkate's own depot serves ReSkate's mesh.
+- Carried MeshSet: reads every ReSkate program lookup (`0xE2E6955B`), texture-set lookup (`0x2D254A89`) and ShaderBlockDepot. Each key must have a program row and a texture-set row in ReSkate (global tables a cosmetic cannot extend) and a depot entry in ReSkate or in a source depot reached by the graph.
+- Entries ReSkate lacks are packaged: if ReSkate has a depot with the same name, the entries are merged into it (kept sorted when ReSkate's was sorted) and it is written as a modified asset with ReSkate's resource ID and bundles; otherwise a new depot holding only the carried keys and their blocks is added beside the MeshSet (its source resource ID, or one derived from the name if ReSkate already uses that ID). User string `reskate-cosmetic-material:v1`.
+- Stops project generation, after writing `material_keys_report.txt`, when: a key lacks a global row; a key has no depot entry anywhere; the source depot's version is not one ReSkate uses; two ReSkate depots share the name; a depot block references a texture EBX that neither the project nor ReSkate holds.
+
+**Validation.** `validate_project_dependencies` re-checks every packaged depot's texture references, and `refresh_project_asset_links` links a depot to the texture documents it names.
+
 ## Item collection registration
 
 The tool scans source EBXs for exactly one collection whose Items array references the source cosmetic by file GUID. It validates that the external import's class GUID identifies an exported instance in the source item EBX.

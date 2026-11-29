@@ -93,12 +93,9 @@ This is why H32 is not a bundle hash, chunk hash, or generic checksum. It is a l
 ## Current converter strategy
 
 fbproject-to-fbmod now:
-- indexes project EBX and RES assets by Studio-compatible name hash;
-- resolves each chunk's H32 through that index;
-- takes the matched asset's project bundle names;
-- combines these with the chunk's explicit project bundle names;
-- hashes those names for ChunkInfo.added_bundles;
-- leaves the common Entry.bundles list empty for chunks.
+- hashes each asset's project bundle names (`bundle_hash`: lowercase XOR djb2) into the common entry bundle list, chunks included;
+- for chunks, maps project superbundle `win32/items` to added_bundles `[0x1C3E4BDD]` (constant observed in all Studio references) and refuses other superbundles;
+- does not inherit bundles from the H32-linked owner asset (the earlier model, disproved by the reference FBMODs; see doc 11).
 
 The main FBPROJECT writer calculates a chunk H32 from the owning RES parent's asset path when the graph identifies one.
 
@@ -115,6 +112,6 @@ This is a working reproduction of the observed loader flow, not yet proven parit
 ## References
 
 - Backporter src/main.rs: write_fbproject, validate_fbproject, project_asset_name_hash, graph_asset_to_project.
-- Backporter src/bin/fbproject-to-fbmod.rs: read_project, project_asset_name_hash, project_to_fbmod, add_oodle_payload.
+- Backporter src/bin/fbproject-to-fbmod.rs: read_project, project_to_fbmod, studio_superbundle_hash, add_oodle_payload.
 - Frosty reference pinned commit e400dcb283ad743071263ea7b34ff86780ffe910: FrostyProject.cs, FrostyModWriter.cs, BaseModResource.cs, ChunkResource.cs.
 - frostbite-formats/src/fbmod.rs

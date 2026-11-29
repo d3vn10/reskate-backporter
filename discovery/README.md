@@ -30,6 +30,8 @@ Similar field names do not imply identical serialization formats. Where formats 
 | [11 Experiments and open questions](11-experiments-and-open-questions.md) | Failures, fixes, measured comparisons, unresolved work |
 | [12 Commands and validation](12-commands-and-validation.md) | Cargo commands, run configurations, repeatable tests |
 | [13 Glossary and references](13-glossary-and-references.md) | Terminology and source code links |
+| [14 Studio tools and external references](14-studio-tools-and-external-references.md) | Studio/CLI locations, validation oracle, hash functions, studio-plus-one notes |
+| [15 Asset handling and backport plan](15-asset-handling-and-backport-plan.md) | How the Frostbite/ReSkate crates handle identities and costumes; gaps; the staged plan |
 
 ## Scope and date
 
