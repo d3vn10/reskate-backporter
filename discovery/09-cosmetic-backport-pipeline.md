@@ -107,3 +107,25 @@ Before writing the project, the command:
 - writes source-vs-ReSkate comparison JSON/text.
 
 The project is intended to be opened in ReSkate Studio and compiled there. The converter and comparator are parity tools, not substitutes for loading the project in Studio and testing the mod in-game.
+
+## Runtime interpretation of AssetPaths (source cross-check added 2026-11-29)
+
+The inspected upstream ReSkate source, Engine/Vfs/mod_store_copies.cpp, explicitly distinguishes these values in DelMarCustomizationItemData.AssetPaths:
+
+| AssetTypeId | Meaning |
+|---:|---|
+| 1 | Morph preset |
+| 2 | Base mesh |
+| 3 | Appearance preset |
+
+The source treats types 1 and 2 as shape inputs and the remaining appearance path as a look. Earlier probe documentation focused on type 1 and type 3 because that is what the recorded Dickies example exposed. Do not assume type 2 is absent from all clothing or cosmetic items.
+
+For every item being backported, preserve the numeric AssetTypeId and resolve the full AssetName path against an EBX of the expected root type. A same-name asset of the wrong root type is not a valid resolution.
+
+The three paths may have different dependency roles:
+- the morph preset describes body/shape fitting data;
+- the base mesh points at the geometry asset where the item has its own mesh;
+- the appearance preset resolves the material/shader/texture look.
+
+The exact requirements depend on the item category. Do not manufacture a type-2 entry for an item that has none in its source document.
+
