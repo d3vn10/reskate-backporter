@@ -61,7 +61,6 @@ struct ProjectAsset {
     res_type: u32,
     res_rid: u64,
     res_meta: Vec<u8>,
-    id: [u8; 16],
     bundles: Vec<String>,
     superbundles: Vec<String>,
     data: Vec<u8>,
@@ -119,12 +118,21 @@ fn read_project(path: &Path) -> Result<Project> {
         let res_meta = c.take(meta_len)?.to_vec();
         let first_id: [u8; 16] = c.take(16)?.try_into()?;
         let second_id: [u8; 16] = c.take(16)?.try_into()?;
-        let id = match kind {
-            1 if first_id != [0; 16] && second_id == [0; 16] => first_id,
-            2 if first_id == [0; 16] && second_id == [0; 16] => [0; 16],
-            3 if first_id != [0; 16] && first_id == second_id => first_id,
-            _ => return Err(format!("Invalid GUID fields for FBPROJECT asset {name}").into()),
+        let valid_guid_fields = match kind {
+            1 => first_id != [0; 16] && second_id == [0; 16],
+            2 => first_id == [0; 16] && second_id == [0; 16],
+            // FBPROJECT preserves two nonzero chunk GUID fields. They are not
+            // required to be identical; the FBMOD chunk identity is its name.
+            3 => first_id != [0; 16] && second_id != [0; 16],
+            _ => false,
         };
+        if !valid_guid_fields {
+            return Err(format!(
+                "Invalid GUID fields for FBPROJECT asset {name} (kind={kind}, first={}, second={})",
+                first_id.iter().map(|byte| format!("{byte:02X}")).collect::<String>(),
+                second_id.iter().map(|byte| format!("{byte:02X}")).collect::<String>(),
+            ).into());
+        }
         let range_start = c.u32()?;
         let range_end = c.u32()?;
         let logical_offset = c.u32()?;
@@ -141,7 +149,7 @@ fn read_project(path: &Path) -> Result<Project> {
             return Err(format!("Non-RES asset {name} contains RES metadata").into());
         }
         assets.push(ProjectAsset {
-            kind, added, name, user_data, res_type, res_rid, res_meta, id,
+            kind, added, name, user_data, res_type, res_rid, res_meta,
             bundles, superbundles, data, range_start, range_end, logical_offset,
             logical_size, first_mip,
         });
