@@ -1,12 +1,17 @@
 <component name="ProjectRunConfigurationManager">
   <configuration default="false" name="Compare FBMOD files" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
-    <option name="command" value="run --bin compare-fbmods -- &quot;$PROJECT_DIR$/out/studio.fbmod&quot; &quot;$PROJECT_DIR$/out/converted.fbmod&quot;" />
-    <option name="workingDirectory" value="$PROJECT_DIR$" />
-    <option name="channel" value="DEFAULT" />
-    <option name="allFeatures" value="false" />
+    <option name="command" value="run --bin compare-fbmods -- $PROJECT_DIR$/out/studio.fbmod $PROJECT_DIR$/out/converted.fbmod" />
+    <option name="workingDirectory" value="file://$PROJECT_DIR$" />
+    <envs />
     <option name="emulateTerminal" value="false" />
+    <option name="channel" value="DEFAULT" />
+    <option name="requiredFeatures" value="true" />
+    <option name="allFeatures" value="false" />
     <option name="withSudo" value="false" />
+    <option name="buildTarget" value="REMOTE" />
     <option name="backtrace" value="SHORT" />
+    <option name="isRedirectInput" value="false" />
+    <option name="redirectInputPath" value="" />
     <method v="2" />
   </configuration>
 </component>

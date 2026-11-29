@@ -1,5 +1,8 @@
 Source collection: items/_seasons/0.32.5/ownables/0.32.5_itemcollection
 ReSkate collection: items/_seasons/0.32.0/ownables/0.32.0_itemcollection
+ReSkate donor: items/cust_tops/own_topshirt_adidas_tshirtrelaxed_00001
+Target bundle: win32/characters/customization/configs/cas_main_sharedbundle
+Target superbundle: win32/items
 Item: items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001
 File GUID: d51563b1-271e-4bb2-b426-0ffe90748553
 Class GUID: fcc811d1-891d-481a-966c-db591dc08d40

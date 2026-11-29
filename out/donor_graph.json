@@ -2,8 +2,8 @@
   "schema_version": 1,
   "target": "items/cust_tops/own_topshirt_adidas_tshirtrelaxed_00001",
   "root": "ebx:02c14ef6-5795-4bd3-88fb-eea5d786c226",
-  "max_ebx_depth": 5,
-  "max_nodes": 10000,
+  "max_ebx_depth": 64,
+  "max_nodes": 100000,
   "nodes": [
     {
       "id": "chunk:262b5509-f9e5-3e0f-c6a9-fae23e7ae821",

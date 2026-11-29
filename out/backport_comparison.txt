@@ -2,6 +2,8 @@ ReSkate cosmetic backport dependency comparison
 ===============================================
 Source cosmetic: items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001
 ReSkate donor:   items/cust_tops/own_topshirt_adidas_tshirtrelaxed_00001
+Target bundle:   win32/characters/customization/configs/cas_main_sharedbundle
+Target superbundle: win32/items
 Source graph nodes: 94
 Donor graph nodes:  87
 Source unreadable manifest entries: 0
@@ -310,55 +312,55 @@ Source dependencies and ReSkate resolution:
   ReSkate: common/shadercomponents/configuration/enum/colormodeenum [root_type=EnumTypeInfoAsset, file_guid=f9d11c71-57ea-4a45-8978-8852ee5f8d25]
   Note: Found the referenced base EBX in ReSkate. Only the logical asset is listed; duplicate bundle placements are collapsed.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh (resource)
+[same_resource_name_and_type_reused] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh (resource)
   ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_complex_dmpreset_cas_main_bundlereftable]
   Donor MeshSet candidate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [res:49b156d4:c22e4cb806538b93] LODs=6 materials=Top_mat
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xc22e4cb806538b93; source resource data is omitted, along with chunks used only by that resource.
   Note: Donor MeshSet has matching type, LOD count, and material-name signature. This is a structural lead only; geometry and material behavior are not proven equivalent.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny (resource)
+[same_resource_name_and_type_reused] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny (resource)
   ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x3c160885d5d775a9; source resource data is omitted, along with chunks used only by that resource.
 
-[no_unique_reskate_resource_match_found] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001 (resource)
-  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+[no_reskate_resource_name_and_type_match] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001 (resource)
+  Note: No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c (resource)
+[same_resource_name_and_type_reused] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c (resource)
   ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x8301440295dd7e25; source resource data is omitted, along with chunks used only by that resource.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb (resource)
+[same_resource_name_and_type_reused] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb (resource)
   ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x85f0f8ba8229013f; source resource data is omitted, along with chunks used only by that resource.
 
-[no_unique_reskate_resource_match_found] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001_lrg (resource)
-  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+[no_reskate_resource_name_and_type_match] thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001_lrg (resource)
+  Note: No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over.
 
-[no_unique_reskate_resource_match_found] characters/materials/logo/licensed/krooked/logo_krooked_2x2_001_co (resource)
-  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+[no_reskate_resource_name_and_type_match] characters/materials/logo/licensed/krooked/logo_krooked_2x2_001_co (resource)
+  Note: No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk (resource)
+[same_resource_name_and_type_reused] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk (resource)
   ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xc53a639a1cfd7523; source resource data is omitted, along with chunks used only by that resource.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb (resource)
+[same_resource_name_and_type_reused] characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb (resource)
   ReSkate: characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xc8260c45b88c1773; source resource data is omitted, along with chunks used only by that resource.
 
-[no_unique_reskate_resource_match_found] characters/materials/logo/licensed/krooked/logo_krooked_2x1_001_co (resource)
-  Note: No matching resource ID/type or resource name/type was found in ReSkate.
+[no_reskate_resource_name_and_type_match] characters/materials/logo/licensed/krooked/logo_krooked_2x1_001_co (resource)
+  Note: No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/renderbones/exp_renderbones_1jointverletcollisionwind (resource)
+[same_resource_name_and_type_reused] characters/renderbones/exp_renderbones_1jointverletcollisionwind (resource)
   ReSkate: characters/renderbones/exp_renderbones_1jointverletcollisionwind [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x145309070bd4e9b3; source resource data is omitted, along with chunks used only by that resource.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/renderbones/exp_renderbones_1jointverletraise (resource)
+[same_resource_name_and_type_reused] characters/renderbones/exp_renderbones_1jointverletraise (resource)
   ReSkate: characters/renderbones/exp_renderbones_1jointverletraise [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x3b3102637cb2c115; source resource data is omitted, along with chunks used only by that resource.
 
-[same_resource_id_and_type_needs_payload_comparison] characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind (resource)
+[same_resource_name_and_type_reused] characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind (resource)
   ReSkate: characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]
-  Note: Resource ID and type match across installations; decoded resource contents still need comparison.
+  Note: The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xff671a05e54c14cb; source resource data is omitted, along with chunks used only by that resource.
 
 Source graph diagnostics:
 

@@ -2,7 +2,7 @@ ReSkate dependency graph
 ========================
 Target: items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001
 Root: ebx:d51563b1-271e-4bb2-b426-0ffe90748553
-Max EBX recursion depth: 5
+Max EBX recursion depth: 64
 Nodes: 94
   chunk: 15
   ebx: 66

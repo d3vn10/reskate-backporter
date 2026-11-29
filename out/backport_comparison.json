@@ -1017,7 +1017,7 @@
       "source_node_id": "res:49b156d4:c22e4cb806538b93",
       "kind": "resource",
       "source_asset": "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_complex_dmpreset_cas_main_bundlereftable]"
       ],
@@ -1025,7 +1025,7 @@
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_base_mesh [res:49b156d4:c22e4cb806538b93] LODs=6 materials=Top_mat"
       ],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison.",
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xc22e4cb806538b93; source resource data is omitted, along with chunks used only by that resource.",
         "Donor MeshSet has matching type, LOD count, and material-name signature. This is a structural lead only; geometry and material behavior are not proven equivalent."
       ]
     },
@@ -1033,148 +1033,148 @@
       "source_node_id": "res:6bde20ba:3c160885d5d775a9",
       "kind": "resource",
       "source_asset": "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_ny [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x3c160885d5d775a9; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:45ad99da98fa08ad",
       "kind": "resource",
       "source_asset": "thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001",
-      "status": "no_unique_reskate_resource_match_found",
+      "status": "no_reskate_resource_name_and_type_match",
       "reskate_matches": [],
       "donor_meshset_candidates": [],
       "notes": [
-        "No matching resource ID/type or resource name/type was found in ReSkate."
+        "No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:8301440295dd7e25",
       "kind": "resource",
       "source_asset": "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_c [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x8301440295dd7e25; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:85f0f8ba8229013f",
       "kind": "resource",
       "source_asset": "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_void_rgb [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x85f0f8ba8229013f; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:b6e6bcef3a876605",
       "kind": "resource",
       "source_asset": "thumbnail/tool/own_topshirt_krooked_tshirtrelaxed_00001_lrg",
-      "status": "no_unique_reskate_resource_match_found",
+      "status": "no_reskate_resource_name_and_type_match",
       "reskate_matches": [],
       "donor_meshset_candidates": [],
       "notes": [
-        "No matching resource ID/type or resource name/type was found in ReSkate."
+        "No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:b7d868f84f2749d1",
       "kind": "resource",
       "source_asset": "characters/materials/logo/licensed/krooked/logo_krooked_2x2_001_co",
-      "status": "no_unique_reskate_resource_match_found",
+      "status": "no_reskate_resource_name_and_type_match",
       "reskate_matches": [],
       "donor_meshset_candidates": [],
       "notes": [
-        "No matching resource ID/type or resource name/type was found in ReSkate."
+        "No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:c53a639a1cfd7523",
       "kind": "resource",
       "source_asset": "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_msk [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xc53a639a1cfd7523; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:c8260c45b88c1773",
       "kind": "resource",
       "source_asset": "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/tshirtrelaxed/2023/gen_shirt_tshirtrelaxed_rgb [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/licensed/thrasher/apparel/top/shirt/tshirtrelaxed/2023/colorways/thrasher_shirt_tshirtrelaxed_00002_ap_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xc8260c45b88c1773; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:6bde20ba:c9e710103d7bb907",
       "kind": "resource",
       "source_asset": "characters/materials/logo/licensed/krooked/logo_krooked_2x1_001_co",
-      "status": "no_unique_reskate_resource_match_found",
+      "status": "no_reskate_resource_name_and_type_match",
       "reskate_matches": [],
       "donor_meshset_candidates": [],
       "notes": [
-        "No matching resource ID/type or resource name/type was found in ReSkate."
+        "No ReSkate resource with this exact asset name and resource type exists; the source resource must be carried over."
       ]
     },
     {
       "source_node_id": "res:7dd4cc89:145309070bd4e9b3",
       "kind": "resource",
       "source_asset": "characters/renderbones/exp_renderbones_1jointverletcollisionwind",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/renderbones/exp_renderbones_1jointverletcollisionwind [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x145309070bd4e9b3; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:7dd4cc89:3b3102637cb2c115",
       "kind": "resource",
       "source_asset": "characters/renderbones/exp_renderbones_1jointverletraise",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/renderbones/exp_renderbones_1jointverletraise [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0x3b3102637cb2c115; source resource data is omitted, along with chunks used only by that resource."
       ]
     },
     {
       "source_node_id": "res:7dd4cc89:ff671a05e54c14cb",
       "kind": "resource",
       "source_asset": "characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind",
-      "status": "same_resource_id_and_type_needs_payload_comparison",
+      "status": "same_resource_name_and_type_reused",
       "reskate_matches": [
         "characters/renderbones/exp_renderbones_1jointverletrotatecollisionwind [Win32/items.toc :: win32/characters/maincharacters/generic/cas/clothing/unlicensed/generic/apparel/top/shirt/buttonupshortsleeve/2026/gen_shirt_buttonupshortsleeve_complex_dmpreset_cas_main_bundlereftable]"
       ],
       "donor_meshset_candidates": [],
       "notes": [
-        "Resource ID and type match across installations; decoded resource contents still need comparison."
+        "The resource is resolved by name and type, then source EBX references are rewritten to ReSkate resource ID 0xff671a05e54c14cb; source resource data is omitted, along with chunks used only by that resource."
       ]
     }
   ]

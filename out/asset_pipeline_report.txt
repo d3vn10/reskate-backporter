@@ -1,0 +1,15 @@
+Direct cosmetic asset preparation
+=================================
+Source item: items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001
+ReSkate donor item: items/cust_tops/own_topshirt_adidas_tshirtrelaxed_00001
+ReSkate donor bundle: Win32/items.toc/win32/characters/customization/configs/cas_main_sharedbundle
+Cosmetic identity: Own_TopShirt_Krooked_TshirtRelaxed_00001
+Mesh handling:
+The source MeshSet is already available in ReSkate and was reused; no source mesh or geometry chunk needs to be imported or retargeted.
+Body-shape target chunks neutralized: 0
+Appearance presets repaired: 0
+Source texture EBXs redirected: 0
+Source appearance presets updated: 0
+New donor-template texture assets: 0
+Source thumbnails rebuilt from donor templates: false
+FBPROJECT assets after direct processing: 19

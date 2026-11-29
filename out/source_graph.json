@@ -2,8 +2,8 @@
   "schema_version": 1,
   "target": "items/cust_tops/own_topshirt_krooked_tshirtrelaxed_00001",
   "root": "ebx:d51563b1-271e-4bb2-b426-0ffe90748553",
-  "max_ebx_depth": 5,
-  "max_nodes": 10000,
+  "max_ebx_depth": 64,
+  "max_nodes": 100000,
   "nodes": [
     {
       "id": "chunk:06e547cf-2a16-a729-ea52-76cc2875e799",
