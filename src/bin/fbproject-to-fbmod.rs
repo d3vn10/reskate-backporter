@@ -121,9 +121,10 @@ fn read_project(path: &Path) -> Result<Project> {
         let valid_guid_fields = match kind {
             1 => first_id != [0; 16] && second_id == [0; 16],
             2 => first_id == [0; 16] && second_id == [0; 16],
-            // FBPROJECT preserves two nonzero chunk GUID fields. They are not
-            // required to be identical; the FBMOD chunk identity is its name.
-            3 => first_id != [0; 16] && second_id != [0; 16],
+            // Studio stores the chunk GUID in the second field. Accept the
+            // earlier backporter layout too, which duplicated it in both.
+            3 => second_id != [0; 16]
+                && (first_id == [0; 16] || first_id == second_id),
             _ => false,
         };
         if !valid_guid_fields {
