@@ -96,6 +96,23 @@ fn report_structural_differences(first: &Fbmod, second: &Fbmod) {
                     differences += fields.len();
                     println!("  Entry [{index}] {:?}:", a.name);
                     for field in fields { println!("    {field}"); }
+                    if a.kind() == b.kind() && matches!(a.body, frostbite_formats::fbmod::Body::Chunk(_)) {
+                        println!(
+                            "    Entry bundle hashes (modify): first={:?}, second={:?}",
+                            a.bundles.iter().map(|value| format!("0x{value:08X}")).collect::<Vec<_>>(),
+                            b.bundles.iter().map(|value| format!("0x{value:08X}")).collect::<Vec<_>>(),
+                        );
+                        if let (
+                            frostbite_formats::fbmod::Body::Chunk(first_chunk),
+                            frostbite_formats::fbmod::Body::Chunk(second_chunk),
+                        ) = (&a.body, &b.body) {
+                            println!(
+                                "    Chunk added-bundle hashes: first={:?}, second={:?}",
+                                first_chunk.added_bundles.iter().map(|value| format!("0x{value:08X}")).collect::<Vec<_>>(),
+                                second_chunk.added_bundles.iter().map(|value| format!("0x{value:08X}")).collect::<Vec<_>>(),
+                            );
+                        }
+                    }
                 }
             }
             (Some(a), None) => {
