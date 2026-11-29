@@ -2447,17 +2447,23 @@ struct DiscoveryReport {
 }
 
 pub(crate) fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn Error>> {
-    if args.len() != 4 {
+    if args.len() != 3 && args.len() != 4 {
         return Err(
-            "Usage: reskate-backporter discover <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>"
+            "Usage: discover <source Data folder|.bin> <ReSkate Data folder|.bin> [oo2core_9_win64.dll] <output folder>"
                 .into(),
         );
     }
 
     let (source_root, source_cached) = resolve_index_input(PathBuf::from(&args[0]))?;
     let (reskate_root, reskate_cached) = resolve_index_input(PathBuf::from(&args[1]))?;
-    let oodle_path = PathBuf::from(&args[2]);
-    let output_dir = PathBuf::from(&args[3]);
+    let (oodle_path, output_dir) = if args.len() == 4 {
+        (Some(PathBuf::from(&args[2])), PathBuf::from(&args[3]))
+    } else {
+        (None, PathBuf::from(&args[2]))
+    };
+    if (source_cached.is_none() || reskate_cached.is_none()) && oodle_path.is_none() {
+        return Err("An Oodle DLL path is required when either input is a Data folder.".into());
+    }
     fs::create_dir_all(&output_dir)?;
 
     // Cached indexes already contain the manifest metadata needed by discovery.
@@ -2473,7 +2479,7 @@ pub(crate) fn run_discovery(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn
         None
     };
     let oodle = if source_folder.is_some() || reskate_folder.is_some() {
-        Some(unsafe { Oodle::load(&oodle_path, Version::V9)? })
+        Some(unsafe { Oodle::load(oodle_path.as_ref().expect("Oodle path validated above"), Version::V9)? })
     } else {
         None
     };
