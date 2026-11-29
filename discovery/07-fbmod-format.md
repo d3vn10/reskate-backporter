@@ -115,3 +115,24 @@ Same-size files are not necessarily equivalent. Exact matching is established on
 - frostbite-formats/src/fbmod.rs
 - frostbite-formats/src/cas.rs
 - Frosty reference: FrostyPlugin/Mod/BaseModResource.cs, ChunkResource.cs, ResResource.cs, and FrostyPlugin/IO/FrostyModWriter.cs
+
+## ReSkate Studio marker patch in the current converter
+
+The current backporter converter source contains a guarded three-byte update at absolute file offset 0x2CD:
+
+- expected pre-patch bytes: DD 4B 3E
+- Studio marker bytes written: 5D 8B 30
+
+The converter checks the bytes at that offset before modifying them and errors if the input does not match the expected state. This is **confirmed as implemented in source**.
+
+The motivation came from the earlier pink Dickies Studio-vs-backport comparison, whose first differing offset was 0x2CD after the converter was switched to Oodle CAS compression. The byte change is consistent with addressing that observed mismatch.
+
+Limits:
+- This proves only that the converter contains this guarded patch.
+- It does not prove the complete converted FBMOD is byte-identical to Studio output.
+- It does not prove the installed ReSkate runtime accepts the file.
+- It does not prove a cosmetic's item, preset, mesh and texture dependencies resolve.
+- A Studio-specific FBMOD marker is not a substitute for the runtime asset and registration checks in discovery/15.
+
+After any serializer change, rebuild a fresh project through both ReSkate Studio and the converter, then compare complete files and parsed structures again.
+
