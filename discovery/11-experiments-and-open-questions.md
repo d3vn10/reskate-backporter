@@ -147,3 +147,22 @@ The chunk was absent from the full ReSkate index at that time. It is a texture p
 ## Recording new experiments
 
 Record exact input files and builds, command line, output sizes, first differing byte offset, parsed entry/payload differences, source code/field layout explaining the difference, and whether the explanation was reproduced on other assets/files.
+
+## Follow-up: marker implementation and latest source state (2026-11-29)
+
+The current converter source now contains a guarded marker patch at absolute offset 0x2CD. It checks for the known bytes DD 4B 3E and replaces them with 5D 8B 30. This is an implementation fact, not a new Studio-parity test.
+
+The prior parity measurements in this file pre-date at least some of the later H32/owner-bundle and marker changes. Do not treat the historical 271,085-byte size match or the historical two-chunk diff as the current final parity result. Rebuild the same FBPROJECT with Studio and the converter and rerun compare-fbmods from the current commit.
+
+## New runtime symptom: detected by launcher, not rendered
+
+**User-observed, 2026-11-29:** a new Claude-generated backport is detected by ReSkate Launcher, but the item is not rendering in game.
+
+No FBMOD, FBPROJECT, current runtime log or in-game diagnostic from that Claude run was independently inspected in this review. The failure point is therefore unknown.
+
+The upstream ReSkate item reader provides an important diagnostic boundary: it matches mod bundle names to bundles in the game's TOCs, requires Patch-backed entries, and reads added/changed item EBXs. It separately extracts item thumbnail data. The same code distinguishes AssetPaths type 1 morph preset, type 2 base mesh and type 3 appearance preset. Launcher detection can therefore be successful while later item collection, appearance BundleRefTable, geometry, texture or material resolution still fails.
+
+Do not assume the marker patch is the cause of the rendering failure. It concerns FBMOD identification/parity at the file header and is separate from the correctness and availability of the cosmetic dependency graph.
+
+Use discovery/15-runtime-item-discovery-vs-rendering.md for the diagnostic sequence. The first missing evidence is the exact Claude FBMOD/FBPROJECT and the current ReSkate.log section from the launch that attempted to load it.
+
