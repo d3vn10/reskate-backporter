@@ -129,8 +129,8 @@ fn read_project(path: &Path) -> Result<Project> {
         if !valid_guid_fields {
             return Err(format!(
                 "Invalid GUID fields for FBPROJECT asset {name} (kind={kind}, first={}, second={})",
-                first_id.iter().map(|byte| format!("{byte:02X}")).collect::<String>(),
-                second_id.iter().map(|byte| format!("{byte:02X}")).collect::<String>(),
+                first_id.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(""),
+                second_id.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(""),
             ).into());
         }
         let range_start = c.u32()?;
