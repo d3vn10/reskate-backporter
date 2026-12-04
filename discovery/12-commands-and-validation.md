@@ -25,6 +25,25 @@ Discovery is a standalone binary. Either input can be a Data folder or its match
 
 When both inputs are `.bin` caches, the Data folders and Oodle DLL are not opened or required, and the Oodle argument can be omitted. If either input is a Data folder, add the Oodle DLL before the output folder; Oodle is used only to build the uncached side's index. The output contains `new_items.txt`, `removed_items.txt`, `new_items.json`, and `scan_summary.txt`.
 
+## Export an item catalog
+
+`catalog-export` (also `cargo run --bin catalog-export`) writes every item document of one install with all fields of its item instance, its typed AssetPaths and the EBX documents it reaches. The input can be a Data folder or an index cache; payloads are always read, so the Oodle DLL and the Data folder are required (`--data` overrides a cache's stored path).
+
+    cargo run --release -- catalog-export `
+      "G:\ReSkatePlus\reskate_game.bin" "G:\ReSkatePlus\oo2core_9_win64.dll" ".\out\catalog-61013" `
+      --texture-info
+
+    # Newer build, marking what the older catalog lacks:
+    cargo run --release -- catalog-export "G:\Game\source_game.bin" "<oodle>" ".\out\catalog-61201" `
+      --baseline ".\out\catalog-61013\catalog.json"
+
+Output: `catalog.json` (full), `catalog.txt` (readable), `catalog.csv` (one row per item), `types.txt` (root type counts under the prefixes; use it to pick `--type`). `--help` lists every option (prefixes, types, name filters, fields, columns, reference buckets, follow depth).
+
+- Working interpretation: items are documents with an instance type containing `ItemData` (default `--type`); build kit parts may use another type, so check `types.txt` and widen with `--type` or `--all-types`.
+- Enum fields print the member name from the document's reflection table; imports print the referenced asset name.
+- References are exact only (import file GUID, or a string equal to an indexed EBX name). Textures reached only through ShaderBlockDepot material keys (doc 15 part 5) are not listed yet.
+- Open: not yet run against real data (written 2026-12-04).
+
 ## Compare a source cosmetic to a ReSkate donor
 
     cargo run --release -- compare `
