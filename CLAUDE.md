@@ -28,6 +28,15 @@ Docs: `README.md` and `discovery/` (13 numbered notes; index in `discovery/READM
 
 `<src>`/`<reskate>` accept a Data folder or an `index` cache. Caches are never auto-refreshed; rebuild after install changes.
 
+`texture-export <Data> <oodle.dll> <out dir> [--name N] [--names FILE] [--prefix P] [--min-dim N] [--max-dim N] [--overwrite]`; at least one of name/names/prefix is required. Its output feeds the site repo's image pipeline (d3vn10/skate-cosmetics-catalog); `catalog-export` JSON feeds its `import_game_catalog.py`.
+
+## Build and test
+- Needs a recent stable rustc (edition 2024, so 1.85 or newer). Crates come from crates.io (`primase-*`, `frostbite-formats`).
+- `cargo build --release`; run a helper with `cargo run --release --bin <name> -- <args>`.
+- `cargo test` (unit tests live next to the code, e.g. arg parsing in `texture-export`).
+- Needs the game's `oo2core_9_win64.dll` (Windows, supplied by the user, not in the repo). Game Data folders are large and local; do not commit them.
+- Oodle decompression and in-game checks only work on the user's Windows machine, not the cloud sandbox.
+
 ## Terms
 | Term | Meaning |
 |------|---------|
