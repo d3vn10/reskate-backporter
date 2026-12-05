@@ -44,6 +44,18 @@ Output: `catalog.json` (full), `catalog.txt` (readable), `catalog.csv` (one row 
 - References are exact only (import file GUID, or a string equal to an indexed EBX name). Textures reached only through ShaderBlockDepot material keys (doc 15 part 5) are not listed yet.
 - Open: not yet run against real data (written 2026-12-04).
 
+## Export textures by name
+
+`texture-export` (`cargo run --release --bin texture-export`) decodes texture assets to PNG by exact EBX name. It is the bulk form of the texture step in `cosmetic-export`, aimed at the thumbnails `catalog-export` lists (`thumbnail/tool/<x>` 256 px, `<x>_lrg` 768 px).
+
+    cargo run --release --bin texture-export -- "G:\...\Data" "G:\...\oo2core_9_win64.dll" ".\out\thumbs" `
+      --names ".\data\cosmetics.json" --prefix thumbnail/ --max-dim 256
+
+- Output is `<out>/<asset name>.png` plus `texture-export.tsv` (name, size, format, status). Existing files are skipped, so an interrupted run resumes.
+- `--names` takes a text list or any JSON (strings that start with a `--prefix` value, or contain `/` without one).
+- Same decode path as `cosmetic-export`: formats 18/20, 23/24, 54-57 (BC1), 58/59, 60/61, 66/67 (BC7); the whole chunk from the TOC chunk table when the bundle holds only a tail.
+- Open: not yet run on real data (2026-12-05); format 67 as BC7 sRGB is a working guess from the format ids; the 4x4 textures (22) are probably placeholders and are skipped by `--min-dim 8`.
+
 ## Compare a source cosmetic to a ReSkate donor
 
     cargo run --release -- compare `

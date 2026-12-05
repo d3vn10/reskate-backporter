@@ -14,6 +14,7 @@ Docs: `README.md` and `discovery/` (13 numbered notes; index in `discovery/READM
 | `compare <src> <reskate> <oodle.dll> <out> <src_ebx> <donor_ebx>` | Trace source cosmetic vs ReSkate donor, write graphs, reports, `.fbproject` |
 | `inspect-bundlereftable <src> <reskate> <oodle.dll> <out>` | Dump `cas_main_bundlereftable` for parser debugging |
 | `catalog-export <Data\|cache.bin> <oodle.dll> <out> [opts]` | Export every item (all fields, AssetPaths, reached meshes/textures) as JSON/TXT/CSV; `--help` for filters, `--baseline` marks new items (doc 12) |
+| `src/bin/texture-export.rs` | Export texture assets by exact EBX name (or prefix / names file, e.g. the site's cosmetics.json `gameThumb` values) to PNG, `--max-dim` to shrink; resumable |
 | `src/bin/fbproject-to-fbmod.rs` | Convert backporter FBPROJECT to FBMOD (parity with Studio) |
 | `src/bin/compare-fbmods.rs` | Byte compare, then parsed compare, of two FBMODs |
 | `src/bin/material-keys.rs` | Check newer-build MeshSet material keys against ReSkate's program lookup/depot/texture sets |
