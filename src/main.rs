@@ -36,6 +36,10 @@ use primase_reskate::{
 use primase_texcodec::{Decoder as TextureDecoder, Encoder as TextureEncoder, TexDecoder, TexEncoder};
 use serde::{Deserialize, Serialize};
 
+#[path = "catalog.rs"]
+mod catalog;
+pub(crate) use catalog::run_catalog_export;
+
 const INDEX_CACHE_MAGIC: &[u8; 8] = b"RSBIDX01";
 const INDEX_CACHE_VERSION: u32 = 1;
 
@@ -8089,6 +8093,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some(first_arg) = args.next() else {
         eprintln!("Usage: reskate-backporter <Data folder> <oo2core_9_win64.dll> <output folder> [item EBX path] [game version] [max EBX recursion depth]");
         eprintln!("       reskate-backporter index <Data folder> <oo2core_9_win64.dll> <output .bin cache>");
+        eprintln!("       reskate-backporter catalog-export <Data folder|.bin> <oo2core_9_win64.dll> <output folder> [--help for options]");
         eprintln!("       reskate-backporter compare <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder> <source item> <ReSkate donor item>");
         eprintln!("       reskate-backporter inspect-bundlereftable <source Data folder> <ReSkate Data folder> <oo2core_9_win64.dll> <output folder>");
         eprintln!("       reskate-backporter inspect-external-refs <Data folder> <oo2core_9_win64.dll> <output folder> <collection EBX path>");
@@ -8097,6 +8102,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     if first_arg == "index" {
         return run_index(args.collect());
+    }
+    if first_arg == "catalog-export" {
+        return run_catalog_export(args.collect());
     }
     if first_arg == "compare" {
         return run_compare(args.collect());

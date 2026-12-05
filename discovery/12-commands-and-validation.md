@@ -25,6 +25,37 @@ Discovery is a standalone binary. Either input can be a Data folder or its match
 
 When both inputs are `.bin` caches, the Data folders and Oodle DLL are not opened or required, and the Oodle argument can be omitted. If either input is a Data folder, add the Oodle DLL before the output folder; Oodle is used only to build the uncached side's index. The output contains `new_items.txt`, `removed_items.txt`, `new_items.json`, and `scan_summary.txt`.
 
+## Export an item catalog
+
+`catalog-export` (also `cargo run --bin catalog-export`) writes every item document of one install with all fields of its item instance, its typed AssetPaths and the EBX documents it reaches. The input can be a Data folder or an index cache; payloads are always read, so the Oodle DLL and the Data folder are required (`--data` overrides a cache's stored path).
+
+    cargo run --release -- catalog-export `
+      "G:\ReSkatePlus\reskate_game.bin" "G:\ReSkatePlus\oo2core_9_win64.dll" ".\out\catalog-61013" `
+      --texture-info
+
+    # Newer build, marking what the older catalog lacks:
+    cargo run --release -- catalog-export "G:\Game\source_game.bin" "<oodle>" ".\out\catalog-61201" `
+      --baseline ".\out\catalog-61013\catalog.json"
+
+Output: `catalog.json` (full), `catalog.txt` (readable), `catalog.csv` (one row per item), `types.txt` (root type counts under the prefixes; use it to pick `--type`). `--help` lists every option (prefixes, types, name filters, fields, columns, reference buckets, follow depth).
+
+- Working interpretation: items are documents with an instance type containing `ItemData` (default `--type`); build kit parts may use another type, so check `types.txt` and widen with `--type` or `--all-types`.
+- Enum fields print the member name from the document's reflection table; imports print the referenced asset name.
+- References are exact only (import file GUID, or a string equal to an indexed EBX name). Textures reached only through ShaderBlockDepot material keys (doc 15 part 5) are not listed yet.
+- Open: not yet run against real data (written 2026-12-04).
+
+## Export textures by name
+
+`texture-export` (`cargo run --release --bin texture-export`) decodes texture assets to PNG by exact EBX name. It is the bulk form of the texture step in `cosmetic-export`, aimed at the thumbnails `catalog-export` lists (`thumbnail/tool/<x>` 256 px, `<x>_lrg` 768 px).
+
+    cargo run --release --bin texture-export -- "G:\...\Data" "G:\...\oo2core_9_win64.dll" ".\out\thumbs" `
+      --names ".\data\cosmetics.json" --prefix thumbnail/ --max-dim 256
+
+- Output is `<out>/<asset name>.png` plus `texture-export.tsv` (name, size, format, status). Existing files are skipped, so an interrupted run resumes.
+- `--names` takes a text list or any JSON (strings that start with a `--prefix` value, or contain `/` without one).
+- Same decode path as `cosmetic-export`: formats 18/20, 23/24, 54-57 (BC1), 58/59, 60/61, 66/67 (BC7); the whole chunk from the TOC chunk table when the bundle holds only a tail.
+- Open: not yet run on real data (2026-12-05); format 67 as BC7 sRGB is a working guess from the format ids; the 4x4 textures (22) are probably placeholders and are skipped by `--min-dim 8`.
+
 ## Compare a source cosmetic to a ReSkate donor
 
     cargo run --release -- compare `
