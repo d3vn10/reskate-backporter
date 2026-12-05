@@ -20,7 +20,7 @@ Docs: `README.md` and `discovery/` (13 numbered notes; index in `discovery/READM
 | `src/bin/material-keys.rs` | Check newer-build MeshSet material keys against ReSkate's program lookup/depot/texture sets |
 | `src/bin/project-check.rs` | Check a project's EBX type descriptors against ReSkate's (flags newer-build schema) |
 | `src/bin/mod-layout.rs` | List what installed mod folders add per bundle (`EXTRACT_RES=name` dumps a resource) |
-| `src/bin/cosmetic-export.rs` | Export a cosmetic's LOD0 mesh as skinned GLB (render skeleton, bind poses) plus its depot textures as full-res PNGs, like Studio's export (no appearance compositing) |
+| `src/bin/cosmetic-export.rs` | Export cosmetics' LOD0 meshes as GLB, one or in bulk (`--names` list/JSON incl. site cosmetics.json, `--prefix`), base colour texture embedded, `--static` (no skin) for the web, resumable; no appearance compositing (doc 12) |
 | `src/bin/meshset-dump.rs` | Dump MeshSet LODs/sections/decls of a project or a ReSkate mesh |
 | `src/bin/bundle-list.rs` | List every entry of the bundles whose name contains a substring |
 | `src/bin/ebx-dump.rs` | Print an EBX document's instances and fields by exact name |

@@ -56,6 +56,22 @@ Output: `catalog.json` (full), `catalog.txt` (readable), `catalog.csv` (one row 
 - Same decode path as `cosmetic-export`: formats 18/20, 23/24, 54-57 (BC1), 58/59, 60/61, 66/67 (BC7); the whole chunk from the TOC chunk table when the bundle holds only a tail.
 - Open: not yet run on real data (2026-12-05); format 67 as BC7 sRGB is a working guess from the format ids; the 4x4 textures (22) are probably placeholders and are skipped by `--min-dim 8`.
 
+## Export cosmetic meshes (GLB), one or many
+
+`cosmetic-export` (`cargo run --release --bin cosmetic-export`) writes each item's LOD 0 MeshSet as a GLB. Bulk form (one pass over the manifests, then one GLB per item):
+
+    cargo run --release --bin cosmetic-export -- "G:\...\Data" "G:\...\oo2core_9_win64.dll" ".\out\models" `
+      --names ".\data\cosmetics.json" --static --max-tex 1024
+
+- Items: `--name` (exact), `--names` (text list, or any JSON: strings starting with a `--prefix`, default `items/`), `--prefix`.
+- Output: `<out>/<item name>.glb` (`--flat` for file names only), `cosmetic-export.tsv` (item, written/skipped/failed, sections, vertices, base colour texture, note) and `cosmetic-export.txt` (per-item details). Existing GLBs are skipped unless `--overwrite`, so a run resumes.
+- Material: per section key, the ShaderBlockDepot entry's texture whose name ends in a colour suffix (`_co`, `_d`, ...; same table as `source_texture_role`) becomes the embedded base colour (PNG). No appearance-preset compositing, so colourway tints are missing (Working interpretation; the kader sneaker's white render points the same way, doc 14). `--no-embed` skips it, `--png` also writes every depot texture to `<item>.textures/`.
+- `--static`: no skeleton or skin (bind-pose positions are the stored positions). Without it, sections with blend data are skinned to the render skeleton; sections whose joint ids exceed the skeleton, or without blend data, are written unskinned (earlier versions wrote zero weights, which collapses vertices in three.js).
+- Items without a mesh AssetPath (type 2) are listed as `skipped: no mesh`.
+- The old form `cosmetic-export <Data> <dll> <item> <out>` still works (= `--name <item> --flat --png`, writes `report.txt`).
+- Open: not yet run in bulk on real data (written 2026-12-05); which non-character items (decks, build kit) have type-2 meshes and how they are oriented is unchecked.
+- Site use: the GLB tree feeds skate-cosmetics-catalog's `tools/prepare_models.py` (compression) and `tools/apply_models.py` (links by `gamePath`).
+
 ## Compare a source cosmetic to a ReSkate donor
 
     cargo run --release -- compare `
