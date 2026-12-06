@@ -44,6 +44,11 @@ Output: `catalog.json` (full), `catalog.txt` (readable), `catalog.csv` (one row 
 - References are exact only (import file GUID, or a string equal to an indexed EBX name). Textures reached only through ShaderBlockDepot material keys (doc 15 part 5) are not listed yet.
 - Open: not yet run against real data (written 2026-12-04).
 
+## Newer builds whose EBX do not parse (61201)
+
+- Observed in a test (2026-12-06, 61201): manifests list fine (6762 thumbnail textures, every TOC), but every EBX fails `ebx::read` with "RIFF at 0x0: must hold exactly one REFL or RFL2 chunk". Working interpretation: a changed EBX container layout (new or extra RIFF chunk). Open: dump one document's chunk ids and extend the reader.
+- `catalog-export --keep-unparsed /own_` still lists such documents: path, locations, `item_type: "unparsed"`, `fields.parse_error`. Textures need no EBX (texture-export reads texture RES directly), so thumbnails export normally.
+
 ## Export textures by name, id or in bulk
 
 `texture-export` (`cargo run --release --bin texture-export`) decodes texture RES (header + pixel chunk) to PNG. It selects texture resources (type `0x6BDE20BA`) straight from the bundle manifests, so it needs no EBX parsing and no index cache, and works on any build whose manifests list.
