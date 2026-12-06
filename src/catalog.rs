@@ -30,6 +30,8 @@ Options (each list option may repeat or take comma-separated values):
   --baseline <catalog.json>  Mark items whose path is not in an earlier catalog as new
   --data <Data folder>    Data folder to read payloads from when the index cache's stored path is wrong
   --limit <n>             Stop after n items (for quick tests)
+  --keep-unparsed <s>     Also list documents whose path contains <s> (comma list, e.g. /own_) but that do not
+                          parse (a newer build's EBX layout): path, item_type 'unparsed' and parse_error only
 
 Writes: catalog.json, catalog.txt, catalog.csv, types.txt (root type counts under the prefixes).";
 
@@ -50,6 +52,7 @@ struct CatalogOptions {
     baseline: Option<PathBuf>,
     data_override: Option<PathBuf>,
     limit: Option<usize>,
+    keep_unparsed: Vec<String>,
 }
 
 /// Prints the usage text readably (the caller's `Result` would print it escaped) and returns a short error.
@@ -80,6 +83,7 @@ fn parse_catalog_options(args: &[String]) -> Result<CatalogOptions, Box<dyn Erro
         baseline: None,
         data_override: None,
         limit: None,
+        keep_unparsed: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -110,6 +114,7 @@ fn parse_catalog_options(args: &[String]) -> Result<CatalogOptions, Box<dyn Erro
             "--baseline" => o.baseline = Some(PathBuf::from(value()?)),
             "--data" => o.data_override = Some(PathBuf::from(value()?)),
             "--limit" => o.limit = Some(value()?.parse()?),
+            "--keep-unparsed" => o.keep_unparsed.extend(split_list(&value()?)),
             "-h" | "--help" => return Err(usage_error("")),
             other => return Err(usage_error(&format!("Unknown option {other}"))),
         }
@@ -221,6 +226,34 @@ impl<'a> CatalogReader<'a> {
         }
         self.docs.insert(key, result.clone());
         result
+    }
+
+    /// An item entry for a document that is listed but does not parse: its path, locations and the parse error.
+    fn unparsed_item(&self, path: &str, baseline: Option<&BTreeSet<String>>) -> Option<CatalogItem> {
+        let locations = self.index.by_name.get(path)?;
+        let first = locations.first()?;
+        let error = match self.source.payload(first.entry.file, first.entry.size as usize) {
+            Ok(bytes) => match ebx::read(&bytes) {
+                Ok(_) => return None,
+                Err(e) => e.to_string(),
+            },
+            Err(e) => format!("payload: {e}"),
+        };
+        let mut fields = serde_json::Map::new();
+        fields.insert("parse_error".into(), serde_json::Value::String(error));
+        Some(CatalogItem {
+            path: first.entry.name.clone(),
+            guid: String::new(),
+            root_type: "(unparsed)".into(),
+            item_type: "unparsed".into(),
+            instance_types: Vec::new(),
+            locations: locations.iter().map(|l| format!("{} :: {}", l.entry.toc, l.entry.bundle)).collect(),
+            new_since_baseline: baseline.map(|b| !b.contains(path)),
+            fields,
+            asset_paths: Vec::new(),
+            collected: BTreeMap::new(),
+            references: Vec::new(),
+        })
     }
 
     fn texture_info(&self, entry: &Listed, document: &Document) -> Option<serde_json::Value> {
@@ -446,7 +479,15 @@ pub(crate) fn run_catalog_export(args: Vec<std::ffi::OsString>) -> Result<(), Bo
         if n % 500 == 0 && n > 0 {
             println!("  {n}/{} scanned, {} items", candidates.len(), items.len());
         }
-        let Some((entry, document)) = reader.by_name(path) else { continue };
+        let Some((entry, document)) = reader.by_name(path) else {
+            if options.keep_unparsed.iter().any(|m| path.contains(m.as_str())) {
+                if let Some(item) = reader.unparsed_item(path, baseline.as_ref()) {
+                    *type_counts.entry("(unparsed)".into()).or_default() += 1;
+                    items.push(item);
+                }
+            }
+            continue;
+        };
         *type_counts.entry(document.root_type.clone()).or_default() += 1;
 
         let instance_types: Vec<String> = (0..document.instances.len()).filter_map(|i| document.type_name(i).map(str::to_owned)).collect();
