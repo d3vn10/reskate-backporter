@@ -14,7 +14,7 @@ Docs: `README.md` and `discovery/` (13 numbered notes; index in `discovery/READM
 | `compare <src> <reskate> <oodle.dll> <out> <src_ebx> <donor_ebx>` | Trace source cosmetic vs ReSkate donor, write graphs, reports, `.fbproject` |
 | `inspect-bundlereftable <src> <reskate> <oodle.dll> <out>` | Dump `cas_main_bundlereftable` for parser debugging |
 | `catalog-export <Data\|cache.bin> <oodle.dll> <out> [opts]` | Export every item (all fields, AssetPaths, reached meshes/textures) as JSON/TXT/CSV; `--help` for filters, `--baseline` marks new items (doc 12) |
-| `src/bin/texture-export.rs` | Export texture assets by exact EBX name (or prefix / names file, e.g. the site's cosmetics.json `gameThumb` values) to PNG, `--max-dim` to shrink; resumable |
+| `src/bin/texture-export.rs` | Export textures to PNG by name/prefix/names file, by id (`--rid`, `--guid`, `--chunk`), or in bulk (`--thumbnails`); `--baseline` = only new vs an earlier build, `--list` = inventory only; resumable (doc 12) |
 | `src/bin/fbproject-to-fbmod.rs` | Convert backporter FBPROJECT to FBMOD (parity with Studio) |
 | `src/bin/compare-fbmods.rs` | Byte compare, then parsed compare, of two FBMODs |
 | `src/bin/material-keys.rs` | Check newer-build MeshSet material keys against ReSkate's program lookup/depot/texture sets |
@@ -28,7 +28,7 @@ Docs: `README.md` and `discovery/` (13 numbered notes; index in `discovery/READM
 
 `<src>`/`<reskate>` accept a Data folder or an `index` cache. Caches are never auto-refreshed; rebuild after install changes.
 
-`texture-export <Data> <oodle.dll> <out dir> [--name N] [--names FILE] [--prefix P] [--min-dim N] [--max-dim N] [--overwrite]`; at least one of name/names/prefix is required. Its output feeds the site repo's image pipeline (d3vn10/skate-cosmetics-catalog); `catalog-export` JSON feeds its `import_game_catalog.py`.
+`texture-export <Data> <oodle.dll> <out dir> [--name N] [--names FILE] [--prefix P] [--contains S] [--thumbnails] [--rid ID] [--guid GUID] [--chunk GUID] [--baseline FILE] [--list] [--min-dim N] [--max-dim N] [--overwrite]`; at least one selector is required. Its output feeds the site repo's image pipeline (d3vn10/skate-cosmetics-catalog); `catalog-export` JSON feeds its `import_game_catalog.py`.
 
 ## Build and test
 - Needs a recent stable rustc (edition 2024, so 1.85 or newer). Crates come from crates.io (`primase-*`, `frostbite-formats`).
